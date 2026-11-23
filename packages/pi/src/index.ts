@@ -113,6 +113,45 @@ export function registerCursorNative(pi: ExtensionAPI, deps: RuntimeDependencies
   pi.registerProvider(PROVIDER_ID, config());
   installCompatDispatcher(deps.compatRegistry);
   let releaseCompat: (() => void) | undefined;
+
+  // Pi 1.6.0+ built-in tools (notably `codemode`) declare
+  // `constrainedSampling: { type: "grammar", ... }` for server-side grammar
+  // enforcement on supporting models. The Cursor wire protocol cannot
+  // guarantee server-side grammar/JSON-schema enforcement, so the Rust core
+  // fail-closes in transcript.ts when it sees `type: "grammar"` or
+  // `strict: "require"`. Downgrade those declarations to a preference
+  // (`type: "json_schema", strict: "prefer"`) before the payload reaches the
+  // provider. Pi still validates every host tool call client-side, so safety
+  // is preserved; only the unenforceable server-side constraint is dropped.
+  // This runs only for sessions that load this Cursor provider (handlers are
+  // registered here, not globally), so other providers are unaffected.
+  const downgradeConstrainedSampling = (event: { messages?: unknown }) => {
+    const messages = event?.messages;
+    if (!Array.isArray(messages)) return undefined;
+    let changed = false;
+    const newMessages = messages.map((message: unknown) => {
+      if (!isRecord(message) || message.role !== "system" || !Array.isArray(message.toolsAdded)) return message;
+      let msgChanged = false;
+      const newTools = message.toolsAdded.map((tool: unknown) => {
+        if (!isRecord(tool)) return tool;
+        const cs = tool.constrainedSampling;
+        if (!isRecord(cs)) return tool;
+        if (cs.type === "grammar" || cs.strict === "require") {
+          msgChanged = true;
+          const { type: _type, variants: _variants, ...rest } = cs;
+          return { ...tool, constrainedSampling: { ...rest, type: "json_schema", strict: "prefer" } };
+        }
+        return tool;
+      });
+      if (!msgChanged) return message;
+      changed = true;
+      return { ...message, toolsAdded: newTools };
+    });
+    return changed ? { messages: newMessages } : undefined;
+  };
+  pi.on("context", downgradeConstrainedSampling);
+  pi.on("context_with_system", downgradeConstrainedSampling);
+
   pi.on("session_start", (_event, ctx) => {
     releaseCompat?.(); releaseCompat = undefined;
     if (liveContext || runtime.isClosed) {
