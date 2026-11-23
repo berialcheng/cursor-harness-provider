@@ -69,24 +69,42 @@ export function frame(msg: Buffer): Buffer {
   return Buffer.concat([header, msg]);
 }
 
-/** Parse Connect stream frames from a buffer. */
-export async function* frames(body: AsyncIterable<Buffer>): AsyncGenerator<{ end: boolean; data: Buffer }> {
+/** Parse Connect stream frames from a Node.js HTTP/2 stream. */
+export async function* frames(stream: { on: (event: string, listener: (...args: any[]) => void) => void; once: (event: string, listener: (...args: any[]) => void) => void; } & AsyncIterable<any>): AsyncGenerator<{ end: boolean; data: Buffer }> {
   let buf = Buffer.alloc(0);
-  for await (const chunk of body) {
-    buf = Buffer.concat([buf, chunk]);
-    while (buf.length >= 5) {
-      const flags = buf[0];
-      const len = buf.readUInt32BE(1);
-      if (buf.length < 5 + len) break;
-      const data = buf.subarray(5, 5 + len);
-      buf = buf.subarray(5 + len);
-      if (flags & 2) { // end stream
-        yield { end: true, data };
-        return;
+  let ended = false;
+  let error: Error | null = null;
+  const queue: Buffer[] = [];
+  let resolve: (() => void) | null = null;
+
+  stream.on("data", (chunk: Buffer) => { queue.push(chunk); resolve?.(); });
+  stream.on("end", () => { ended = true; resolve?.(); });
+  stream.on("error", (e: Error) => { error = e; resolve?.(); });
+
+  const waitForData = (): Promise<void> => {
+    if (queue.length > 0 || ended || error) return Promise.resolve();
+    return new Promise<void>(r => { resolve = r; });
+  };
+
+  while (!ended && !error) {
+    while (queue.length === 0 && !ended && !error) await waitForData();
+    while (queue.length > 0) {
+      buf = Buffer.concat([buf, queue.shift()!]);
+      while (buf.length >= 5) {
+        const flags = buf[0];
+        const len = buf.readUInt32BE(1);
+        if (buf.length < 5 + len) break;
+        const data = buf.subarray(5, 5 + len);
+        buf = buf.subarray(5 + len);
+        if (flags & 2) { // end stream
+          yield { end: true, data };
+          return;
+        }
+        yield { end: false, data };
       }
-      yield { end: false, data };
     }
   }
+  if (error) throw error;
 }
 
 /** Connect failure (end-stream JSON). */
