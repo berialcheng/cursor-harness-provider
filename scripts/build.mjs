@@ -6,7 +6,8 @@ const targets = [
   { host: "pi", entryPoints: ["packages/pi/src/index.ts"], outdir: "packages/pi/dist" },
 ];
 for (const target of targets) {
-  const result = await build({ entryPoints: target.entryPoints, outdir: target.outdir, bundle: true, platform: "node", target: "node22", format: "esm", packages: "external", sourcemap: true, metafile: true });
+  const external = undefined;
+  const result = await build({ entryPoints: target.entryPoints, outdir: target.outdir, bundle: true, platform: "node", target: "node22", format: "esm", ...(external ? { external } : { packages: "external" }), sourcemap: true, metafile: true });
   // Keep the host-facing TS imports under Pi's public extension module mapping.
   if (target.host === "pi") await copyFile("packages/pi/src/extension.ts", "packages/pi/dist/extension.ts");
   for (const source of Object.keys(result.metafile.inputs)) {

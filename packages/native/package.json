@@ -19,8 +19,14 @@
     "registry": "https://registry.npmjs.org/"
   },
   "exports": {
-    ".": "./src/index.ts",
-    "./lifecycle": "./src/lifecycle.ts"
+    ".": {
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./lifecycle": {
+      "import": "./dist/lifecycle.js",
+      "default": "./dist/lifecycle.js"
+    }
   },
   "files": [
     "dist",
@@ -30,5 +36,5 @@
     "licenses"
   ],
   "dependencies": {},
-  "main": "./src/index.ts"
+  "main": "./dist/index.js"
 }

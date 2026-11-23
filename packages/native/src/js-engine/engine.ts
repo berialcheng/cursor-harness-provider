@@ -1,94 +1,173 @@
-// JS Engine that wraps minjie's pi-cursor implementation.
-// Implements the RustEngine interface so Pi and OpenCode adapters don't change.
-//
-// Strategy: minjie's createCursorNativeStream returns a Pi AssistantMessageEventStream.
-// We wrap it: start() converts StartInput → Pi context, calls the stream, and
-// converts Pi events → Rust JSON event format that our adapters expect.
+// JS Engine: pure JS implementation of RustEngine interface.
+// Uses minjie's h2-session + request-build + server-messages directly,
+// bypassing native-core.ts (which depends on createAssistantMessageEventStream,
+// unavailable through Pi's jiti alias).
 
 import { randomUUID } from "node:crypto";
 import type { RustEngine, RustStream } from "../index.js";
+import { createInProcessBridge, type BridgeHandle } from "../minjie/client/h2-session.js";
+import { createConnectFrameParser, frameConnectMessage, type SpawnBridgeOptions } from "../minjie/client/bridge.js";
+import { makeHeartbeatBytes } from "../minjie/stream/bridge-session.js";
+import { buildCursorRequest, buildMcpToolDefinitions, type CursorRequestPayload } from "../minjie/stream/request-build.js";
+import { processServerMessage } from "../minjie/stream/server-messages.js";
+import { parseMessages } from "../minjie/stream/message-parsing.js";
+import { fromBinary } from "@bufbuild/protobuf";
+import { AgentServerMessageSchema } from "../minjie/proto/agent_pb.js";
 
-import { createCursorNativeStream } from "../minjie/stream/native-core.js";
-
-// Event format that our Pi adapter (runtime.ts) expects from RustStream.nextEvent():
-// {"type":"response-metadata","id":"...","modelId":"..."}
-// {"type":"text-start","id":"t"}
-// {"type":"text-delta","id":"t","delta":"..."}
-// {"type":"text-end","id":"t"}
-// {"type":"reasoning-start","id":"r"}
-// {"type":"reasoning-delta","id":"r","delta":"..."}
-// {"type":"reasoning-end","id":"r"}
-// {"type":"tool-input-start","id":"...","toolName":"..."}
-// {"type":"tool-input-delta","id":"...","delta":"..."}
-// {"type":"tool-input-end","id":"..."}
-// {"type":"tool-call","toolCallId":"...","toolName":"...","input":"...","providerExecuted":false}
-// {"type":"finish","finishReason":{"unified":"stop|tool-calls","raw":"stop|toolUse"},"usage":{...}}
-// {"type":"error","error":"..."}
+const AGENT = "https://agentn.us.api5.cursor.sh";
 
 interface StartInput {
-  scope: string;
-  modelId: string;
-  modelParameters?: Array<{ id: string; value: string }>;
-  maxMode?: boolean;
-  workspace: string;
-  prompt: unknown[];
-  tools?: unknown[];
-  toolChoice?: string;
-  reasoning?: string;
-  stateless?: boolean;
-  agentUrl?: string;
+  scope: string; modelId: string; modelParameters?: Array<{ id: string; value: string }>;
+  maxMode?: boolean; workspace: string; prompt: unknown[]; tools?: unknown[];
+  toolChoice?: string; reasoning?: string; stateless?: boolean; agentUrl?: string;
 }
 
-// Convert StartInput.prompt (our NativeTranscript format) to Pi Message[] format
-// that minjie's contextToCursorChatCompletionRequest expects.
-function toPiMessages(input: StartInput): { messages: unknown[]; systemPrompt: string; tools: unknown[] } {
-  const messages: unknown[] = [];
-  let systemPrompt = "";
-  const tools = (input.tools ?? []) as Array<Record<string, unknown>>;
+interface Event { type: string; [key: string]: unknown; }
 
+class JsStream implements RustStream {
+  private events: string[] = [];
+  private done = false;
+  private resolve: ((v: string | null | undefined) => void) | null = null;
+  private bridge: BridgeHandle;
+  private blobStore: Map<string, Uint8Array>;
+  private mcpTools: any[];
+
+  constructor(bridge: BridgeHandle, payload: CursorRequestPayload) {
+    this.bridge = bridge;
+    this.blobStore = payload.blobStore as Map<string, Uint8Array>;
+    this.mcpTools = payload.mcpTools ?? [];
+    this.startReading(payload);
+  }
+
+  private startReading(payload: CursorRequestPayload) {
+    this.push({ type: "response-metadata", id: randomUUID(), modelId: "auto" });
+    let textStarted = false, textEnded = false;
+    let thinkingStarted = false, thinkingEnded = false;
+    let sawToolCall = false; let lastTextDelta = ""; let lastThinkingDelta = "";
+    let finished = false;
+
+    const onText = (text: string, isThinking: boolean) => {
+      if (isThinking) {
+        if (!thinkingStarted) { thinkingStarted = true; this.push({ type: "reasoning-start", id: "r" }); }
+        else if (text === lastThinkingDelta && text.length < 50) return; // dedup
+        lastThinkingDelta = text;
+        this.push({ type: "reasoning-delta", id: "r", delta: text });
+      } else {
+        if (!textStarted) { textStarted = true; this.push({ type: "text-start", id: "t" }); }
+        else if (text === lastTextDelta && text.length < 50) return; // dedup
+        lastTextDelta = text;
+        this.push({ type: "text-delta", id: "t", delta: text });
+      }
+    };
+    const onMcpExec = (exec: any) => {
+      sawToolCall = true;
+      const id = exec.toolCallId || randomUUID();
+      const name = exec.toolName || "";
+      const args = exec.args ? JSON.stringify(exec.args) : "{}";
+      this.push({ type: "tool-input-start", id, toolName: name });
+      this.push({ type: "tool-input-delta", id, delta: args });
+      this.push({ type: "tool-input-end", id });
+      this.push({ type: "tool-call", toolCallId: id, toolName: name, input: args, providerExecuted: false });
+    };
+    const state: any = { turnEndedUsage: null, runUsage: null };
+
+    const parser = createConnectFrameParser(
+      (bytes: Uint8Array) => {
+        try {
+          const msg = fromBinary(AgentServerMessageSchema, bytes as Buffer);
+          processServerMessage(msg, this.blobStore, this.mcpTools,
+            (data: Uint8Array) => this.bridge.write(data), state, onText, onMcpExec,
+            undefined, undefined, undefined, undefined);
+          if (state.turnEnded && !finished) {
+            finished = true;
+            if (textStarted && !textEnded) { textEnded = true; this.push({ type: "text-end", id: "t" }); }
+            if (thinkingStarted && !thinkingEnded) { thinkingEnded = true; this.push({ type: "reasoning-end", id: "r" }); }
+            this.push({ type: "finish", finishReason: { unified: sawToolCall ? "tool-calls" : "stop", raw: sawToolCall ? "toolUse" : "stop" },
+              usage: { inputTokens: {}, outputTokens: {} }, providerMetadata: { cursorNative: { runtime: "js", nativeVersion: "js-0.3.0" } } });
+            this.finish();
+          }
+        } catch {}
+      },
+      (bytes: Uint8Array) => {
+        if (!finished) {
+          finished = true;
+          if (textStarted && !textEnded) { textEnded = true; this.push({ type: "text-end", id: "t" }); }
+          if (thinkingStarted && !thinkingEnded) { thinkingEnded = true; this.push({ type: "reasoning-end", id: "r" }); }
+          const isToolUse = sawToolCall;
+          this.push({ type: "finish", finishReason: { unified: isToolUse ? "tool-calls" : "stop", raw: isToolUse ? "toolUse" : "stop" },
+            usage: { inputTokens: {}, outputTokens: {} }, providerMetadata: { cursorNative: { runtime: "js", nativeVersion: "js-0.3.0" } } });
+        }
+        this.finish();
+      },
+    );
+
+    this.bridge.onData((chunk: Buffer) => { parser(chunk); });
+    this.bridge.onClose((code: number) => {
+      if (!finished) {
+        finished = true;
+        if (textStarted && !textEnded) { textEnded = true; this.push({ type: "text-end", id: "t" }); }
+        if (thinkingStarted && !thinkingEnded) { thinkingEnded = true; this.push({ type: "reasoning-end", id: "r" }); }
+        if (code === 0) {
+          this.push({ type: "finish", finishReason: { unified: sawToolCall ? "tool-calls" : "stop", raw: sawToolCall ? "toolUse" : "stop" },
+            usage: { inputTokens: {}, outputTokens: {} }, providerMetadata: { cursorNative: { runtime: "js", nativeVersion: "js-0.3.0" } } });
+        } else {
+          this.push({ type: "error", error: `Cursor bridge closed (code ${code})` });
+        }
+      }
+      this.finish();
+    });
+  }
+
+  private push(event: Event) {
+    if (this.done) return;
+    const json = JSON.stringify(event);
+    if (this.resolve) { const r = this.resolve; this.resolve = null; r(json); return; } this.events.push(json);
+  }
+  private finish() {
+    if (this.done) return;
+    this.done = true;
+    try { this.bridge.end(); } catch {}
+    if (this.resolve) { const r = this.resolve; this.resolve = null; r(null); }
+  }
+  async nextEvent(): Promise<string | null | undefined> {
+    if (this.events.length > 0) return this.events.shift()!;
+    if (this.done) return null;
+    return new Promise<string | null | undefined>(resolve => { this.resolve = resolve; });
+  }
+  cancel(): void { try { this.bridge.end(); } catch {} this.finish(); }
+  async setAccessToken(_token: string): Promise<void> {}
+}
+
+function toOpenAIMessages(input: StartInput): any[] {
+  const messages: any[] = [];
   for (const msg of input.prompt as Array<Record<string, unknown>>) {
-    const role = msg.role;
-    if (role === "system") {
+    if (msg.role === "system") {
       const content = typeof msg.content === "string" ? msg.content : "";
-      if (content) systemPrompt = systemPrompt ? systemPrompt + "\n\n" + content : content;
-      continue;
-    }
-    if (role === "user") {
+      if (content) messages.push({ role: "system", content });
+    } else if (msg.role === "user") {
       const content = Array.isArray(msg.content)
         ? (msg.content as Array<Record<string, unknown>>).map(p => {
             if (p.type === "text") return { type: "text", text: p.text };
-            if (p.type === "file") return { type: "image", data: p.data, mimeType: p.mediaType || p.mimeType };
+            if (p.type === "file" || p.type === "image") return { type: "image_url", image_url: { url: `data:${p.mediaType || p.mimeType};base64,${p.data}` } };
             return { type: "text", text: JSON.stringify(p) };
           })
         : [{ type: "text", text: String(msg.content ?? "") }];
-      messages.push({ role: "user", content, timestamp: Date.now() });
-      continue;
-    }
-    if (role === "assistant") {
+      messages.push({ role: "user", content });
+    } else if (msg.role === "assistant") {
       const parts = Array.isArray(msg.content) ? msg.content : [];
-      const content = parts.map((p: Record<string, unknown>) => {
-        if (p.type === "text") return { type: "text", text: p.text };
-        if (p.type === "reasoning") return { type: "thinking", thinking: p.text };
-        if (p.type === "tool-call" || p.type === "toolCall") {
+      const content: any[] = [];
+      const tool_calls: any[] = [];
+      for (const p of parts as Array<Record<string, unknown>>) {
+        if (p.type === "text" && p.text) content.push({ type: "text", text: p.text });
+        else if (p.type === "reasoning" && p.text) content.push({ type: "text", text: p.text });
+        else if (p.type === "tool-call" || p.type === "toolCall") {
           let args = p.input || p.arguments || {};
           if (typeof args === "string") { try { args = JSON.parse(args); } catch {} }
-          return {
-            type: "toolCall",
-            id: String(p.toolCallId || p.id || ""),
-            name: String(p.toolName || p.name || ""),
-            arguments: args,
-          };
+          tool_calls.push({ id: String(p.toolCallId || p.id || ""), type: "function", function: { name: String(p.toolName || p.name || ""), arguments: JSON.stringify(args) } });
         }
-        return null;
-      }).filter(Boolean);
-      messages.push({
-        role: "assistant", content,
-        api: "cursor-native", provider: "cursor", model: input.modelId,
-        timestamp: Date.now(),
-      });
-      continue;
-    }
-    if (role === "tool") {
+      }
+      messages.push({ role: "assistant", content: content.length ? content : "", tool_calls: tool_calls.length ? tool_calls : undefined });
+    } else if (msg.role === "tool") {
       const parts = Array.isArray(msg.content) ? msg.content : [];
       for (const p of parts as Array<Record<string, unknown>>) {
         if (p.type === "tool-result" || p.type === "toolResult") {
@@ -97,222 +176,62 @@ function toPiMessages(input: StartInput): { messages: unknown[]; systemPrompt: s
           if (typeof output === "string") text = output;
           else if (output && typeof output === "object" && "value" in output) text = String(output.value);
           else if (output && typeof output === "object" && "type" in output && output.type === "text") text = String(output.value);
-          messages.push({
-            role: "toolResult",
-            toolCallId: String(p.toolCallId || ""),
-            toolName: String(p.toolName || ""),
-            content: [{ type: "text", text }],
-            isError: p.isError === true,
-            timestamp: Date.now(),
-          });
+          messages.push({ role: "tool", tool_call_id: String(p.toolCallId || ""), content: text, is_error: p.isError === true });
         }
       }
-      continue;
     }
   }
-
-  return { messages, systemPrompt, tools };
+  return messages;
 }
 
-// Map modelId: "auto" → "default" (Cursor's actual ID)
-function resolveModelId(id: string): string {
-  if (id === "auto") return "default";
-  return id;
-}
-
-class JsStream implements RustStream {
-  private piStream: { result(): Promise<any>; [Symbol.asyncIterator](): AsyncIterator<any> } | null = null;
-  private events: string[] = [];
-  private done = false;
-  private resolve: ((v: string | null | undefined) => void) | null = null;
-  private iterator: AsyncIterator<any> | null = null;
-  private cancelFn: (() => void) | null = null;
-
-  constructor(piStream: any, cancelFn: () => void) {
-    this.piStream = piStream;
-    this.cancelFn = cancelFn;
-    this.startReading();
-  }
-
-  private async startReading() {
-    if (!this.piStream) return;
-    this.events.push(JSON.stringify({ type: "response-metadata", id: randomUUID(), modelId: "auto" }));
-
-    let textStarted = false, textEnded = false;
-    let thinkingStarted = false, thinkingEnded = false;
-    let sawToolCall = false;
-    let lastTextDelta = "";
-    let lastThinkingDelta = "";
-
-    try {
-
-      while (true) {
-        const { value, done } = await this.iterator.next();
-        if (done) break;
-        if (!value) continue;
-
-        const event = value as Record<string, unknown>;
-        const type = event.type as string;
-
-        // Pi uses underscores (text_start), our RustStream output uses hyphens (text-start)
-        // Deduplicate start/end events: the bundled code may double-emit due to
-        // two @earendil-works/pi-ai instances (esbuild bundle + jiti).
-        if (type === "text_start") {
-          if (textStarted) continue;
-          textStarted = true;
-          this.push(JSON.stringify({ type: "text-start", id: "t" }));
-        } else if (type === "text_delta") {
-          const d = event.delta as string || "";
-          if (lastTextDelta === d && d.length < 50) continue; // skip short duplicate delta
-          lastTextDelta = d;
-          this.push(JSON.stringify({ type: "text-delta", id: "t", delta: d }));
-        } else if (type === "text_end") {
-          if (textEnded) continue;
-          textEnded = true;
-          this.push(JSON.stringify({ type: "text-end", id: "t" }));
-        } else if (type === "thinking_start") {
-          if (thinkingStarted) continue;
-          thinkingStarted = true;
-          this.push(JSON.stringify({ type: "reasoning-start", id: "r" }));
-        } else if (type === "thinking_delta") {
-          const d = event.delta as string || "";
-          if (lastThinkingDelta === d && d.length < 50) continue;
-          lastThinkingDelta = d;
-          this.push(JSON.stringify({ type: "reasoning-delta", id: "r", delta: d }));
-        } else if (type === "thinking_end") {
-          if (thinkingEnded) continue;
-          thinkingEnded = true;
-          this.push(JSON.stringify({ type: "reasoning-end", id: "r" }));
-        } else if (type === "toolcall_start") {
-          sawToolCall = true;
-          const partial = event.partial as Record<string, unknown> | undefined;
-          if (partial) {
-            const content = partial.content as Array<Record<string, unknown>> | undefined;
-            const lastCall = content?.findLast?.((c) => c.type === "toolCall");
-            if (lastCall) {
-              this.push(JSON.stringify({ type: "tool-input-start", id: String(lastCall.id || ""), toolName: String(lastCall.name || "") }));
-            }
-          }
-        } else if (type === "toolcall_delta") {
-          this.push(JSON.stringify({ type: "tool-input-delta", id: "t", delta: event.delta || "" }));
-        } else if (type === "toolcall_end") {
-          const partial = event.partial as Record<string, unknown> | undefined;
-          if (partial) {
-            const content = partial.content as Array<Record<string, unknown>> | undefined;
-            const lastCall = content?.findLast?.((c) => c.type === "toolCall");
-            if (lastCall) {
-              const tcId = String(lastCall.id || "");
-              const tcName = String(lastCall.name || "");
-              const args = lastCall.arguments || {};
-              this.push(JSON.stringify({ type: "tool-input-end", id: tcId }));
-              this.push(JSON.stringify({
-                type: "tool-call", toolCallId: tcId, toolName: tcName,
-                input: typeof args === "string" ? args : JSON.stringify(args),
-                providerExecuted: false,
-              }));
-            }
-          }
-        } else if (type === "done") {
-          const reason = event.reason as string;
-          const isToolUse = reason === "toolUse" || sawToolCall;
-          const message = event.message as Record<string, unknown> | undefined;
-          const usage = message?.usage as Record<string, unknown> | undefined;
-          this.push(JSON.stringify({
-            type: "finish",
-            finishReason: { unified: isToolUse ? "tool-calls" : "stop", raw: isToolUse ? "toolUse" : "stop" },
-            usage: { inputTokens: {}, outputTokens: {} },
-            providerMetadata: { cursorNative: { runtime: "js", nativeVersion: "js-0.3.0" } },
-          }));
-        } else if (type === "error") {
-          const error = event.error as Record<string, unknown> | undefined;
-          this.push(JSON.stringify({ type: "error", error: String(error?.errorMessage || error?.message || event.message || "unknown error") }));
-        }
-      }
-    } catch (err) {
-      this.push(JSON.stringify({ type: "error", error: String((err as Error).message) }));
-    }
-
-    this.finish();
-  }
-
-  private push(event: string) {
-    if (this.done) return;
-    this.events.push(event);
-    if (this.resolve) { const r = this.resolve; this.resolve = null; r(event); }
-  }
-
-  private finish() {
-    if (this.done) return;
-    this.done = true;
-    if (this.resolve) { const r = this.resolve; this.resolve = null; r(null); }
-  }
-
-  async nextEvent(): Promise<string | null | undefined> {
-    if (this.events.length > 0) return this.events.shift();
-    if (this.done) return null;
-    return new Promise<string | null | undefined>(resolve => { this.resolve = resolve; });
-  }
-
-  cancel(): void {
-    this.cancelFn?.();
-    this.finish();
-  }
-
-  async setAccessToken(_token: string): Promise<void> {}
-}
+function resolveModelId(id: string): string { return id === "auto" ? "default" : id; }
 
 export class JsEngine implements RustEngine {
-  private token: string | undefined;
-
   async start(request: string, accessToken: string): Promise<RustStream> {
     const input: StartInput = JSON.parse(request);
-    this.token = accessToken;
-
-    const createStream = createCursorNativeStream;
-    const { messages, systemPrompt, tools } = toPiMessages(input);
+    const openaiMessages = toOpenAIMessages(input);
+    const parsed = parseMessages(openaiMessages);
     const modelId = resolveModelId(input.modelId);
-
-    // Create a model object that minjie expects
-    const model = {
-      id: modelId,
-      api: "cursor-native",
-      provider: "cursor",
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    };
-
-    // Create the stream
-    const streamFn = createStream({
-      getAccessToken: async () => accessToken,
+    const openaiTools = ((input.tools ?? []) as Array<Record<string, unknown>>).map(t => ({
+      type: "function", function: { name: String(t.name || ""), description: String(t.description || ""), parameters: t.parameters || t.inputSchema || { type: "object" } },
+    }));
+    const mcpTools = openaiTools.length ? buildMcpToolDefinitions(openaiTools as any) : [];
+    const payload = buildCursorRequest({
+      modelId, systemPrompt: parsed.systemPrompt, userText: parsed.userText, turns: parsed.turns,
+      conversationId: input.scope.slice(0, 36) || randomUUID(), maxMode: !!input.maxMode,
+      cursorModelParameters: (input.modelParameters ?? []).map(p => ({ id: p.id, value: p.value })),
+      mcpTools, userImages: (parsed.userImages || []) as any,
     });
 
-    // Call the stream function with model + context + options
-    const piStream = streamFn(model, { messages, systemPrompt, tools }, {
-      sessionId: input.scope,
-      toolChoice: input.toolChoice === "none" ? "none" : "auto",
-      ...(input.reasoning ? { reasoning: input.reasoning } : {}),
-    });
+    const bridge = createInProcessBridge({
+      url: input.agentUrl || AGENT, rpcPath: "/agent.v1.AgentService/Run", accessToken, persistent: false,
+    } as SpawnBridgeOptions, () => {});
 
-    return new JsStream(piStream, () => {
-      // Cancel: close the stream
-      try { piStream.return?.(); } catch {}
-    });
+    const stream = new JsStream(bridge, payload);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    bridge.write(frameConnectMessage(payload.requestBody));
+    const hb = setInterval(() => { try { bridge.write(makeHeartbeatBytes()); } catch {} }, 5000);
+    hb.unref?.();
+    return stream;
   }
 
   async listModels(accessToken: string, url?: string): Promise<string> {
-    // Use minjie's model discovery
+    const base = url || AGENT;
+    const headers = { "content-type": "application/json", "connect-protocol-version": "1", authorization: `Bearer ${accessToken}`, "x-cursor-client-version": "2026.10.22-27dcf5f", "x-cursor-client-type": "cli", "x-ghost-mode": "true" };
+    const res = await fetch(base + "/agent.v1.AgentService/GetUsableModels", { method: "POST", headers, body: "{}", signal: AbortSignal.timeout(15000) });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    const models = (data.models ?? []).map((m: any) => ({ id: String(m.id), name: String(m.name || m.id), reasoning: !!m.reasoning, contextWindow: Number(m.contextWindow) || 200000, maxTokens: Number(m.maxTokens) || 64000, supportsImages: false }));
     try {
-      const { getUsableModels } = await import("../minjie/stream/model-discovery.js");
-      const models = await getUsableModels?.(accessToken, url);
-      if (models) return JSON.stringify(models);
+      const meta = await fetch("https://api2.cursor.sh/aiserver.v1.AiService/AvailableModels", { method: "POST", headers, body: JSON.stringify({ use_model_parameters: true, do_not_use_markdown: true }), signal: AbortSignal.timeout(15000) });
+      if (meta.ok) { const md = await meta.json(); for (const m of (md.models ?? [])) { const name = String(m.name || m.serverModelName || ""); const match = models.find((x: any) => x.id === name || x.id === m.serverModelName || x.name === name); if (match) match.supportsImages = m.supportsImages === true; else models.push({ id: name, name: String(m.clientDisplayName || name), reasoning: false, contextWindow: Number(m.contextTokenLimit) || 200000, maxTokens: 64000, supportsImages: m.supportsImages === true, metadataOnly: true }); } }
     } catch {}
-    return JSON.stringify([]);
+    return JSON.stringify(models);
   }
-
   async remove(_scope: string): Promise<void> {}
   shutdown(): void {}
   resourceStats(): string { return JSON.stringify({ actors: 0, bytes: 0 }); }
   async maintainCache(_scope: string, _apply?: boolean): Promise<string> { return JSON.stringify({}); }
   async getUsage(_accessToken: string): Promise<string> { return JSON.stringify({}); }
 }
-
 export const jsNativeVersion = (): string => "js-0.3.0";
