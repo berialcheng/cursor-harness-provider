@@ -110,17 +110,19 @@ export class CursorCatalog {
     if (raw.length > 8 * 1024 * 1024) throw new Error("Rust model catalog is too large");
     const sourceRows = rows(JSON.parse(raw));
     const entries = new Map<string, Entry>();
-    const reserved = new Set(sourceRows.map(row => row.id === "default" ? "auto" : row.id));
+    const reserved = new Set(sourceRows.filter(row => !row.metadataOnly).map(row => row.id === "default" ? "auto" : row.id));
     for (const row of sourceRows) {
       // metadataOnly rows are models that exist in AvailableModels metadata
       // but not in the base GetUsableModels list. Cursor's upstream returns
       // GLM 5.3 / 5.3 Flash this way for accounts that added them in Settings.
       // They are still callable by id (verified live), so expose them rather
-      // than filtering them out. The base list's direct rows take precedence
-      // on id collision via `reserved`, so a metadataOnly row never overwrites
-      // a directly runnable id.
+      // than filtering them out — but only when they carry parameterized
+      // variant metadata (a metadataOnly row with no parameterized block has
+      // no route and cannot be called). Skip a metadataOnly row when its id
+      // collides with a direct (non-metadataOnly) base-list id, so a
+      // metadataOnly row never overwrites a directly runnable id.
       const id = row.id === "default" ? "auto" : row.id;
-      if (reserved.has(id) && row.metadataOnly) continue;
+      if (row.metadataOnly && (!row.parameterized || reserved.has(id))) continue;
       const parsed = parseEffort(id);
       const route: CursorRoute = { modelId: row.id, supportsImages: row.supportsImages,
         ...(parsed.level ? { effort: parsed.level === "off" ? "none" : parsed.level } : {}) };
