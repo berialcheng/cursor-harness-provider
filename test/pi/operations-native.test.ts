@@ -16,7 +16,7 @@ const TOKEN = "mock-cursor-token";
 function registered(root: string, url: string) {
   const commands = new Map<string, (args: string, ctx: ExtensionCommandContext) => Promise<void>>();
   const events = new Map<string, (...args: any[]) => void>(), configs: ProviderConfig[] = [], engines: RustEngine[] = [];
-  const env = { PI_CURSOR_SYSTEM_CREDENTIALS: "0", PI_CURSOR_AGENT_URL: url, PI_CURSOR_CACHE_DIR: root,
+  const env = { PI_CURSOR_SYSTEM_CREDENTIALS: "0", PI_CURSOR_AGENT_URL: url, PI_CURSOR_CHAT: "1", PI_CURSOR_CACHE_DIR: root,
     PI_CURSOR_STREAM_IDLE_TIMEOUT_MS: "2500", PI_CURSOR_CONNECT_TIMEOUT_MS: "1000", PI_CURSOR_MAX_RETRIES: "0" };
   const ctx = { cwd: root, hasUI: true, sessionManager: { getSessionId: () => "operations-parent" },
     ui: { notify: vi.fn(), confirm: vi.fn(async () => true) }, modelRegistry: { getProviderAuth: async () => ({ auth: { apiKey: TOKEN }, env }) } };

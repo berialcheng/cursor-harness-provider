@@ -915,7 +915,13 @@ impl Session {
                 );
                 // Old journals are readable, but their checkpoints are not a
                 // lineage attestation. Migrate only at an action-free boundary.
-                if !job.results.is_empty() && self.rpc.is_none() {
+                // Stateless mode sends the full transcript every request, so the
+                // assistant tool-call and its tool-result are both present in the
+                // prompt: the transcript itself is the provenance. Skip the
+                // "last message must be user" check for stateless requests with
+                // tool results; the reconcile above already verified that every
+                // result has a matching call in proof.calls.
+                if !job.results.is_empty() && self.rpc.is_none() && !job.input.stateless {
                     ensure!(
                         job.input
                             .prompt
@@ -4592,7 +4598,11 @@ mod tests {
         i.prompt.push(json!({"role":"assistant","content":[{"type":"tool-call","toolCallId":"old","toolName":"read","input":{}}]}));
         i.prompt.push(json!({"role":"tool","content":[{"type":"tool-result","toolCallId":"old","output":{"type":"text","value":"already executed"}}]}));
         let (j, _stream) = job(i.clone(), Arc::new(AtomicBool::new(true)), s.stop.clone())?;
-        assert!(s.reconcile(&j).await.is_err());
+        // Stateless mode sends the full transcript, so the assistant tool-call and its
+        // tool-result are both present: the transcript itself is the provenance, and
+        // reconcile above already verified every result has a matching call. The
+        // "last message must be user" check is skipped for stateless requests.
+        s.reconcile(&j).await?;
         i.prompt
             .push(json!({"role":"user","content":[{"type":"text","text":"new user turn"}]}));
         let (j, _stream) = job(i, Arc::new(AtomicBool::new(true)), s.stop.clone())?;

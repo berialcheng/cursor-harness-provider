@@ -397,18 +397,25 @@ export class PiRustRuntime {
         // Extensions such as BTW copy this stream closure but supply their own stable session ID.
         // Keep those actors through tool results, separately from both the parent and one-shot summaries.
         const requestSession = typeof options.sessionId === "string" && options.sessionId.trim() ? options.sessionId : undefined;
-        // Default is chat mode (Cursor upstream session with checkpoint continuation,
-        // route pinning, incremental turns). Chat mode uses a journal to carry the
-        // record (pending tool calls, completed results, checkpoint) across requests
-        // in an agent tool-turn, which is required for the Rust core's reconcile.
+        // Default is stateless mode (full transcript each request, no Cursor upstream
+        // session/checkpoint, no route pin machinery). This avoids the
+        // "pending tool handoff does not match" failures after an aborted tool turn
+        // and lets the model or reasoning level change mid-turn. The model provider's
+        // own prompt cache still works as long as the prefix stays stable.
         //
-        // PI_CURSOR_STATELESS=1 forces stateless mode (full transcript each request,
-        // no journal, no route pin). Stateless does NOT support agent tool-turns:
-        // without a journal the Rust core cannot carry the pending tool call from
-        // the first request to the second, so reconcile fails with "Host results do
-        // not match". Use stateless only for one-shot requests without tools.
+        // PI_CURSOR_CHAT=1 opts into chat mode (Cursor upstream session with
+        // checkpoint continuation, route pinning, incremental turns) for lower token
+        // cost on long conversations, at the risk of pin-related failures on abort.
         const forceStateless = env.PI_CURSOR_STATELESS === "1" || env.PI_CURSOR_STATELESS === "true";
-        const chat = !forceStateless && !!this.session && !!requestSession && options.cacheRetention !== "none";
+        const forceChat = !forceStateless && (env.PI_CURSOR_CHAT === "1" || env.PI_CURSOR_CHAT === "true");
+        // Default is stateless unless PI_CURSOR_CHAT=1 explicitly opts into chat mode.
+        // Stateless sends the full transcript each request (no journal/checkpoint, no
+        // route pin), which avoids pin-related abort failures and allows mid-turn model
+        // changes. The Rust core's reconcile was relaxed to accept stateless tool-result
+        // continuations (the transcript itself is the provenance), so agent tool-turns
+        // work in stateless mode. PI_CURSOR_CHAT=1 opts into the original chat mode for
+        // lower token cost on long conversations, at the risk of pin failures on abort.
+        const chat = forceChat && !!this.session && !!requestSession && options.cacheRetention !== "none";
         stateless = !chat;
         const requestKind = compat ? chat ? "compat/chat" : "compat/stateless" : chat ? requestSession === this.session!.sessionId ? "chat" : "child-chat" : "auxiliary/stateless";
         // Stateless mode still needs a stable scope within one agent tool-turn so the

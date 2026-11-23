@@ -26,7 +26,7 @@ describe.skipIf(!available)("actual isolated Pi CLI1.4/1.5 enriched catalog + re
     const image = join(root, "fixture.png"); await writeFile(image, Buffer.from(png, "base64"));
     const args = ["--mode", "json", "--no-extensions", "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files", "-e", extension,
       "--tools", "read", "--system-prompt", "Local transport fixture. Do not use tools unless explicitly requested."];
-    const environment = { ...process.env, HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_CACHE_HOME: join(root, "xdg-cache"), PWD: root, PI_CODING_AGENT_DIR: agent, PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1", PI_TELEMETRY: "0",
+    const environment = { ...process.env, HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_CACHE_HOME: join(root, "xdg-cache"), PWD: root, PI_CODING_AGENT_DIR: agent, PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1", PI_TELEMETRY: "0", PI_CURSOR_CHAT: "1",
       PI_CURSOR_SYSTEM_CREDENTIALS: "0", CURSOR_ACCESS_TOKEN: "mock-cursor-token", PI_CURSOR_AGENT_URL: server.url, PI_CURSOR_CACHE_DIR: join(root, "cache"),
       PI_CURSOR_CONNECT_TIMEOUT_MS: "2000", PI_CURSOR_STREAM_IDLE_TIMEOUT_MS: "2000", PI_CURSOR_MAX_RETRIES: "0" };
     const invoke = async (extra: string[], expectAssistant = true) => {
