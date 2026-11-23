@@ -5,7 +5,9 @@
   "type": "module",
   "license": "MIT",
   "description": "Shared, hash-verified Rust Cursor runtime for coding harnesses",
-  "engines": { "node": ">=22.19.0" },
+  "engines": {
+    "node": ">=22.19.0"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/berialcheng/cursor-harness-provider.git",
@@ -17,14 +19,8 @@
     "registry": "https://registry.npmjs.org/"
   },
   "exports": {
-    ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
-    },
-    "./lifecycle": {
-      "types": "./dist/lifecycle.d.ts",
-      "import": "./dist/lifecycle.js"
-    }
+    ".": "./src/index.ts",
+    "./lifecycle": "./src/lifecycle.ts"
   },
   "files": [
     "dist",
@@ -33,5 +29,6 @@
     "THIRD_PARTY_NOTICES.md",
     "licenses"
   ],
-  "dependencies": {}
+  "dependencies": {},
+  "main": "./src/index.ts"
 }

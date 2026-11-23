@@ -39,9 +39,9 @@ interface StartInput {
   agentUrl?: string;
 }
 
-// Convert StartInput.prompt (our NativeTranscript format) to Pi Context format
+// Convert StartInput.prompt (our NativeTranscript format) to Pi Message[] format
 // that minjie's contextToCursorChatCompletionRequest expects.
-function toPiContext(input: StartInput): { messages: unknown[]; systemPrompt: string; tools: unknown[] } {
+function toPiMessages(input: StartInput): { messages: unknown[]; systemPrompt: string; tools: unknown[] } {
   const messages: unknown[] = [];
   let systemPrompt = "";
   const tools = (input.tools ?? []) as Array<Record<string, unknown>>;
@@ -54,7 +54,13 @@ function toPiContext(input: StartInput): { messages: unknown[]; systemPrompt: st
       continue;
     }
     if (role === "user") {
-      const content = Array.isArray(msg.content) ? msg.content : [{ type: "text", text: String(msg.content ?? "") }];
+      const content = Array.isArray(msg.content)
+        ? (msg.content as Array<Record<string, unknown>>).map(p => {
+            if (p.type === "text") return { type: "text", text: p.text };
+            if (p.type === "file") return { type: "image", data: p.data, mimeType: p.mediaType || p.mimeType };
+            return { type: "text", text: JSON.stringify(p) };
+          })
+        : [{ type: "text", text: String(msg.content ?? "") }];
       messages.push({ role: "user", content, timestamp: Date.now() });
       continue;
     }
@@ -64,38 +70,43 @@ function toPiContext(input: StartInput): { messages: unknown[]; systemPrompt: st
         if (p.type === "text") return { type: "text", text: p.text };
         if (p.type === "reasoning") return { type: "thinking", thinking: p.text };
         if (p.type === "tool-call" || p.type === "toolCall") {
+          let args = p.input || p.arguments || {};
+          if (typeof args === "string") { try { args = JSON.parse(args); } catch {} }
           return {
             type: "toolCall",
-            id: p.toolCallId || p.id,
-            name: p.toolName || p.name,
-            arguments: typeof p.input === "string" ? JSON.parse(p.input) : p.input || {},
+            id: String(p.toolCallId || p.id || ""),
+            name: String(p.toolName || p.name || ""),
+            arguments: args,
           };
         }
         return null;
       }).filter(Boolean);
-      messages.push({ role: "assistant", content, timestamp: Date.now() });
+      messages.push({
+        role: "assistant", content,
+        api: "cursor-native", provider: "cursor", model: input.modelId,
+        timestamp: Date.now(),
+      });
       continue;
     }
     if (role === "tool") {
       const parts = Array.isArray(msg.content) ? msg.content : [];
-      const content = parts.map((p: Record<string, unknown>) => {
+      for (const p of parts as Array<Record<string, unknown>>) {
         if (p.type === "tool-result" || p.type === "toolResult") {
           const output = p.output;
           let text = "";
           if (typeof output === "string") text = output;
           else if (output && typeof output === "object" && "value" in output) text = String(output.value);
           else if (output && typeof output === "object" && "type" in output && output.type === "text") text = String(output.value);
-          return {
-            type: "toolResult",
-            toolCallId: p.toolCallId,
-            toolName: p.toolName,
+          messages.push({
+            role: "toolResult",
+            toolCallId: String(p.toolCallId || ""),
+            toolName: String(p.toolName || ""),
             content: [{ type: "text", text }],
             isError: p.isError === true,
-          };
+            timestamp: Date.now(),
+          });
         }
-        return null;
-      }).filter(Boolean);
-      messages.push({ role: "toolResult", content, timestamp: Date.now() });
+      }
       continue;
     }
   }
@@ -127,9 +138,13 @@ class JsStream implements RustStream {
     if (!this.piStream) return;
     this.events.push(JSON.stringify({ type: "response-metadata", id: randomUUID(), modelId: "auto" }));
 
+    let textStarted = false, textEnded = false;
+    let thinkingStarted = false, thinkingEnded = false;
+    let sawToolCall = false;
+    let lastTextDelta = "";
+    let lastThinkingDelta = "";
+
     try {
-      this.iterator = this.piStream[Symbol.asyncIterator]();
-      let sawToolCall = false;
 
       while (true) {
         const { value, done } = await this.iterator.next();
@@ -139,44 +154,69 @@ class JsStream implements RustStream {
         const event = value as Record<string, unknown>;
         const type = event.type as string;
 
-        if (type === "text-start") {
+        // Pi uses underscores (text_start), our RustStream output uses hyphens (text-start)
+        // Deduplicate start/end events: the bundled code may double-emit due to
+        // two @earendil-works/pi-ai instances (esbuild bundle + jiti).
+        if (type === "text_start") {
+          if (textStarted) continue;
+          textStarted = true;
           this.push(JSON.stringify({ type: "text-start", id: "t" }));
-        } else if (type === "text-delta") {
-          this.push(JSON.stringify({ type: "text-delta", id: "t", delta: event.delta || "" }));
-        } else if (type === "text-end") {
+        } else if (type === "text_delta") {
+          const d = event.delta as string || "";
+          if (lastTextDelta === d && d.length < 50) continue; // skip short duplicate delta
+          lastTextDelta = d;
+          this.push(JSON.stringify({ type: "text-delta", id: "t", delta: d }));
+        } else if (type === "text_end") {
+          if (textEnded) continue;
+          textEnded = true;
           this.push(JSON.stringify({ type: "text-end", id: "t" }));
-        } else if (type === "thinking-start") {
+        } else if (type === "thinking_start") {
+          if (thinkingStarted) continue;
+          thinkingStarted = true;
           this.push(JSON.stringify({ type: "reasoning-start", id: "r" }));
-        } else if (type === "thinking-delta") {
-          this.push(JSON.stringify({ type: "reasoning-delta", id: "r", delta: event.delta || "" }));
-        } else if (type === "thinking-end") {
+        } else if (type === "thinking_delta") {
+          const d = event.delta as string || "";
+          if (lastThinkingDelta === d && d.length < 50) continue;
+          lastThinkingDelta = d;
+          this.push(JSON.stringify({ type: "reasoning-delta", id: "r", delta: d }));
+        } else if (type === "thinking_end") {
+          if (thinkingEnded) continue;
+          thinkingEnded = true;
           this.push(JSON.stringify({ type: "reasoning-end", id: "r" }));
         } else if (type === "toolcall_start") {
           sawToolCall = true;
+          const partial = event.partial as Record<string, unknown> | undefined;
+          if (partial) {
+            const content = partial.content as Array<Record<string, unknown>> | undefined;
+            const lastCall = content?.findLast?.((c) => c.type === "toolCall");
+            if (lastCall) {
+              this.push(JSON.stringify({ type: "tool-input-start", id: String(lastCall.id || ""), toolName: String(lastCall.name || "") }));
+            }
+          }
         } else if (type === "toolcall_delta") {
           this.push(JSON.stringify({ type: "tool-input-delta", id: "t", delta: event.delta || "" }));
         } else if (type === "toolcall_end") {
-          const content = event.toolCall || event.partial;
-          if (content) {
-            const tc = content as Record<string, unknown>;
-            this.push(JSON.stringify({
-              type: "tool-input-start", id: String(tc.id || ""), toolName: String(tc.name || ""),
-            }));
-            this.push(JSON.stringify({
-              type: "tool-input-delta", id: String(tc.id || ""),
-              delta: JSON.stringify(tc.arguments || {}),
-            }));
-            this.push(JSON.stringify({ type: "tool-input-end", id: String(tc.id || "") }));
-            this.push(JSON.stringify({
-              type: "tool-call", toolCallId: String(tc.id || ""),
-              toolName: String(tc.name || ""),
-              input: JSON.stringify(tc.arguments || {}),
-              providerExecuted: false,
-            }));
+          const partial = event.partial as Record<string, unknown> | undefined;
+          if (partial) {
+            const content = partial.content as Array<Record<string, unknown>> | undefined;
+            const lastCall = content?.findLast?.((c) => c.type === "toolCall");
+            if (lastCall) {
+              const tcId = String(lastCall.id || "");
+              const tcName = String(lastCall.name || "");
+              const args = lastCall.arguments || {};
+              this.push(JSON.stringify({ type: "tool-input-end", id: tcId }));
+              this.push(JSON.stringify({
+                type: "tool-call", toolCallId: tcId, toolName: tcName,
+                input: typeof args === "string" ? args : JSON.stringify(args),
+                providerExecuted: false,
+              }));
+            }
           }
         } else if (type === "done") {
           const reason = event.reason as string;
           const isToolUse = reason === "toolUse" || sawToolCall;
+          const message = event.message as Record<string, unknown> | undefined;
+          const usage = message?.usage as Record<string, unknown> | undefined;
           this.push(JSON.stringify({
             type: "finish",
             finishReason: { unified: isToolUse ? "tool-calls" : "stop", raw: isToolUse ? "toolUse" : "stop" },
@@ -184,7 +224,8 @@ class JsStream implements RustStream {
             providerMetadata: { cursorNative: { runtime: "js", nativeVersion: "js-0.3.0" } },
           }));
         } else if (type === "error") {
-          this.push(JSON.stringify({ type: "error", error: String(event.error || event.message || "unknown error") }));
+          const error = event.error as Record<string, unknown> | undefined;
+          this.push(JSON.stringify({ type: "error", error: String(error?.errorMessage || error?.message || event.message || "unknown error") }));
         }
       }
     } catch (err) {
@@ -228,7 +269,7 @@ export class JsEngine implements RustEngine {
     this.token = accessToken;
 
     const createStream = createCursorNativeStream;
-    const { messages, systemPrompt, tools } = toPiContext(input);
+    const { messages, systemPrompt, tools } = toPiMessages(input);
     const modelId = resolveModelId(input.modelId);
 
     // Create a model object that minjie expects
