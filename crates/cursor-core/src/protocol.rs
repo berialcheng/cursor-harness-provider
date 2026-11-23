@@ -1821,11 +1821,15 @@ pub fn handle_message(bytes: &[u8], context: &mut WireContext) -> Result<Vec<Ser
     // Inspect nested oneof envelopes before prost can discard unknown variants or
     // select/merge a known case from an ambiguous message. Field 8 is explicitly
     // TTFT metadata in AgentServerMessage, not another action case.
-    validate_message_oneof(
+    // Allow unknown oneof cases: Cursor's upstream adds new message types over
+    // time, and the pinned old JS provider ignores them. We still reject
+    // ambiguous (multiple known cases) messages.
+    validate_message_oneof_opt(
         &fields,
         &[1, 2, 3, 4, 5, 7],
         &[(8, 2)],
         "Cursor server message",
+        true,
     )?;
     if let Some(update) = fields.iter().find(|f| f.number == 1) {
         validate_message_oneof(
@@ -2103,24 +2107,43 @@ fn validate_message_oneof(
     metadata: &[(u32, u8)],
     label: &str,
 ) -> Result<()> {
+    validate_message_oneof_opt(fields, cases, metadata, label, false)
+}
+
+fn validate_message_oneof_opt(
+    fields: &[WireField<'_>],
+    cases: &[u32],
+    metadata: &[(u32, u8)],
+    label: &str,
+    allow_unknown: bool,
+) -> Result<()> {
     let mut count = 0;
     let mut seen_metadata = HashSet::new();
+    let mut has_unknown = false;
     for field in fields {
         if cases.contains(&field.number) {
             ensure!(field.wire_type == 2, "Invalid {label} oneof wire type");
             count += 1;
-        } else {
-            ensure!(
-                metadata.contains(&(field.number, field.wire_type)),
-                "Unsupported {label} wire shape rejected"
-            );
+        } else if metadata.contains(&(field.number, field.wire_type)) {
             ensure!(
                 seen_metadata.insert(field.number),
                 "Duplicate {label} metadata rejected"
             );
+        } else if allow_unknown {
+            // Cursor's upstream occasionally adds new message types. Silently
+            // skip an unknown case by itself, but reject it when mixed with a
+            // known case: that is ambiguous, and prost's case selection must
+            // not silently drop either side.
+            has_unknown = true;
+        } else {
+            bail!("Unsupported {label} wire shape rejected");
         }
     }
     ensure!(count <= 1, "Ambiguous {label} oneof rejected");
+    ensure!(
+        !(count > 0 && has_unknown),
+        "Ambiguous {label} oneof rejected (known + unknown case)"
+    );
     Ok(())
 }
 fn read_varint(bytes: &[u8], offset: &mut usize) -> Result<u64> {
