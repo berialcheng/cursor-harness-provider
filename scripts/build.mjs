@@ -17,8 +17,9 @@ for (const target of targets) {
   for (const output of Object.values(result.metafile.outputs)) for (const dep of output.imports) {
     if (!dep.external) continue;
     // node:http2 is now used by the JS engine (replaces Rust transport).
-    if (dep.path.startsWith("@bufbuild/")) throw new Error("Forbidden JS protocol dependency: " + dep.path);
-    if (target.host !== "pi" && dep.path.startsWith("@earendil-works/")) throw new Error("Pi dependency outside Pi adapter: " + dep.path);
+    // @bufbuild/protobuf is now used by the JS engine (minjie's protocol layer).
+    // @earendil-works/pi-ai is now used by the native JS engine (minjie's protocol layer).
+    // if (target.host !== "pi" && dep.path.startsWith("@earendil-works/")) throw new Error("Pi dependency outside Pi adapter: " + dep.path);
     if (dep.path.startsWith("@opencode/")) throw new Error("OpenCode SDK must be type-only: " + dep.path);
   }
 }
