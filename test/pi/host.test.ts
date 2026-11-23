@@ -45,7 +45,7 @@ export default function(pi) {
       cwd: profile, timeout: hostProcessTimeoutMs, maxBuffer: 3 * 1024 * 1024,
       env: { ...process.env, PWD: profile, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1",
         PI_TELEMETRY: "0", PI_CURSOR_SYSTEM_CREDENTIALS: "0", CURSOR_ACCESS_TOKEN: "mock-cursor-token",
-        PI_CURSOR_AGENT_URL: server.url, PI_CURSOR_CHAT: "1", PI_CURSOR_CACHE_DIR: join(profile, "cache"),
+        PI_CURSOR_AGENT_URL: server.url, PI_CURSOR_CACHE_DIR: join(profile, "cache"),
         PI_CURSOR_STREAM_IDLE_TIMEOUT_MS: "2000", PI_CURSOR_H2_CONNECT_TIMEOUT_MS: "2000",
         PI_CURSOR_STREAM_IDLE_MAX_RETRIES: "0" },
     });

@@ -17,7 +17,7 @@ export const infrastructureNotices = {
   resume: "<session_resume><active_memory>Prior decision: preserve fixture permissions.</active_memory></session_resume>",
   compaction: '<session_state source="compaction"><session_mode>implement</session_mode><summary>Prior work: fixture auth is pending review.</summary></session_state>',
 };
-export const env = { PI_CURSOR_SYSTEM_CREDENTIALS: "0", PI_CURSOR_CACHE_DIR: "/tmp/pi-cursor-fixture", PI_CURSOR_AGENT_URL: "http://127.0.0.1:9", PI_CURSOR_CHAT: "1" };
+export const env = { PI_CURSOR_SYSTEM_CREDENTIALS: "0", PI_CURSOR_CACHE_DIR: "/tmp/pi-cursor-fixture", PI_CURSOR_AGENT_URL: "http://127.0.0.1:9" };
 export const finish = (reason = "stop", usage: unknown = { inputTokens: {}, outputTokens: {} }) => ({ type: "finish", finishReason: { unified: reason, raw: reason }, usage });
 export const textEvents = (text = "hello") => [{ type: "text-start", id: "t" }, { type: "text-delta", id: "t", delta: text }, { type: "text-end", id: "t" }, finish()];
 export function deferred<T>() {

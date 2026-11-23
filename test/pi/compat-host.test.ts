@@ -35,7 +35,7 @@ export default function(pi) {
     async listModels(){return "[]";}, async remove(scope){removed.push(scope);}, shutdown(){}
   };
   const legacy = getApiProvider("cursor-native");
-  registerCursorNative(pi, { createEngine: () => engine, env: () => ({ PI_CURSOR_SYSTEM_CREDENTIALS:"0", PI_CURSOR_AGENT_URL:"http://127.0.0.1:9", PI_CURSOR_CHAT:"1", PI_CURSOR_CACHE_DIR:${JSON.stringify(join(profile, "cache"))} }) });
+  registerCursorNative(pi, { createEngine: () => engine, env: () => ({ PI_CURSOR_SYSTEM_CREDENTIALS:"0", PI_CURSOR_AGENT_URL:"http://127.0.0.1:9", PI_CURSOR_CACHE_DIR:${JSON.stringify(join(profile, "cache"))} }) });
   pi.on("session_start", async (_event, ctx) => {
     const context = {messages:[{role:"user",content:"fixture compat",timestamp:1}]};
     const one = await complete(ctx.model, context);
@@ -48,7 +48,7 @@ export default function(pi) {
       const child = run(binary, ["--mode", "json", "--no-session", "--no-extensions", "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files", "-e", probe,
         "--model", "cursor/auto", "--thinking", "off", "--tools", "", "--system-prompt", "fixture", "fixture"], {
         cwd: profile, timeout: 30000, maxBuffer: 2 * 1024 * 1024,
-        env: { ...process.env, PI_CODING_AGENT_DIR: agent, PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1", PI_TELEMETRY: "0", CURSOR_ACCESS_TOKEN: "fixture-compat-host-key", PI_CURSOR_SYSTEM_CREDENTIALS: "0", PI_CURSOR_CHAT: "1", NO_PROXY: "*", no_proxy: "*" },
+        env: { ...process.env, PI_CODING_AGENT_DIR: agent, PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1", PI_TELEMETRY: "0", CURSOR_ACCESS_TOKEN: "fixture-compat-host-key", PI_CURSOR_SYSTEM_CREDENTIALS: "0", NO_PROXY: "*", no_proxy: "*" },
       });
       child.child.stdin?.end(); await child;
       const result = JSON.parse(await readFile(receipt, "utf8"));
