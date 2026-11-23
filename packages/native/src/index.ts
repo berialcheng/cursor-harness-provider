@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
+import { JsEngine, jsNativeVersion } from "./js-engine/engine.js";
 export interface RustStream {
   nextEvent(): Promise<string | null | undefined>;
   cancel(): void;
@@ -24,6 +25,10 @@ const version = (JSON.parse(readFileSync(new URL("../package.json", import.meta.
 let binding: Binding | undefined;
 let bindingPath: string | undefined;
 const engines = new Set<WeakRef<RustEngine>>();
+
+/** Whether to use the pure-JS engine (default) or the Rust native binding. */
+const useJsEngine = process.env.CURSOR_NATIVE_USE_RUST !== "1";
+
 export function nativePlatform(): string {
   if (process.platform !== "linux") return process.platform + "-" + process.arch;
   const report = process.report?.getReport?.() as { header?: { glibcVersionRuntime?: string } } | undefined;
@@ -53,8 +58,16 @@ function load(): Binding {
   binding = candidate; bindingPath = path;
   return candidate;
 }
-export function nativeVersion(): string { return load().nativeVersion(); }
+export function nativeVersion(): string {
+  if (useJsEngine) return jsNativeVersion();
+  return load().nativeVersion();
+}
 export function createRustEngine(): RustEngine {
+  if (useJsEngine) {
+    const engine = new JsEngine();
+    engines.add(new WeakRef(engine));
+    return engine;
+  }
   const engine = new (load().NativeEngine)();
   for (const ref of engines) if (!ref.deref()) engines.delete(ref);
   engines.add(new WeakRef(engine));
