@@ -129,7 +129,7 @@ fn variant(bytes: &[u8], budget: &mut WireBudget) -> Result<ParameterizedVariant
         parameters.push(parameter(field.data, budget)?);
     }
     validate_model_parameters(&parameters)?;
-    let result = ParameterizedVariant {
+    let mut result = ParameterizedVariant {
         parameters,
         is_max_mode: boolean(&fields, 3)?.unwrap_or(false),
         is_default_max_config: boolean(&fields, 4)?,
@@ -138,14 +138,19 @@ fn variant(bytes: &[u8], budget: &mut WireBudget) -> Result<ParameterizedVariant
         display_name_outside_picker: string(&fields, 8, MAX_DISPLAY_BYTES)?,
         variant_string_representation: string(&fields, 9, MAX_DISPLAY_BYTES)?,
     };
-    ensure!(
-        result.is_default_max_config != Some(true) || result.is_max_mode,
-        "Non-Max variant claims to be the default Max config"
-    );
-    ensure!(
-        result.is_default_non_max_config != Some(true) || !result.is_max_mode,
-        "Max variant claims to be the default non-Max config"
-    );
+    // Cursor's upstream occasionally sets is_default_max_config=true on a
+    // non-Max variant (or is_default_non_max_config=true on a Max variant).
+    // The pinned old JS provider ignored these flags and still exposed the
+    // model. Drop the contradictory default flag instead of failing the
+    // whole model: the variant is still usable, it just has no default
+    // config annotation, and other variants of the same model can still
+    // carry the default.
+    if result.is_default_max_config == Some(true) && !result.is_max_mode {
+        result.is_default_max_config = None;
+    }
+    if result.is_default_non_max_config == Some(true) && result.is_max_mode {
+        result.is_default_non_max_config = None;
+    }
     Ok(result)
 }
 
@@ -531,6 +536,18 @@ mod tests {
                 field(30, &[vec![0x18, 1], variant.clone()].concat()),
             ]
             .concat(), // unsupported Max
+        ] {
+            assert!(enrich_model_list(
+                json!([]),
+                &field(2, &[name.as_slice(), extra.as_slice()].concat())
+            )
+            .is_err());
+        }
+        // Contradictory default Max/non-Max config flags are downgraded to
+        // None instead of failing the model: Cursor's upstream emits these
+        // for GLM 5.3 / 5.3 Flash, and the pinned old JS provider tolerated
+        // them. The variant is still usable, just without the default flag.
+        for extra in [
             field(30, &[vec![0x20, 1], variant.clone()].concat()), // non-Max default Max config
             field(30, &[vec![0x18, 1, 0x28, 1], variant.clone()].concat()), // Max default non-Max config
         ] {
@@ -538,7 +555,7 @@ mod tests {
                 json!([]),
                 &field(2, &[name.as_slice(), extra.as_slice()].concat())
             )
-            .is_err());
+            .is_ok());
         }
         assert!(enrich_model_list(json!([]), &[0xff]).is_err());
         assert!(enrich_model_list(json!([]), &field(2, b"")).is_err());
