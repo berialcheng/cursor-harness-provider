@@ -2289,12 +2289,11 @@ fn map_entry<'a>(fields: &[WireField<'a>]) -> Result<(&'a str, &'a [u8])> {
 
 fn validate_mcp_args(bytes: &[u8], budget: &mut WireBudget) -> Result<()> {
     let fields = wire_fields_bounded(bytes, budget)?;
-    validate_fields(
-        &fields,
-        &[(1, 2), (2, 2), (3, 2), (4, 2), (5, 2)],
-        &[2],
-        false,
-    )?;
+    // Cursor's upstream McpArgs may carry fields beyond the 1-5 range we
+    // know about (newer protocol additions). prost discards unknown fields
+    // by default, so allow them here too; only validate the wire types of
+    // the fields we do know, and keep the budget/depth/nesting safety checks.
+    validate_fields(&fields, &[(1, 2), (2, 2), (3, 2), (4, 2), (5, 2)], &[2], true)?;
     let mut keys = HashSet::new();
     for field in fields.iter().filter(|f| f.number == 2) {
         let entry = wire_fields_bounded(field.data, budget)?;
