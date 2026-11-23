@@ -507,6 +507,14 @@ export class PiRustRuntime {
         // Preflight neither creates uncertainty nor clears an existing native error fence.
         if (known && !pendingStart && !known.pendingStart) known.state = priorState ?? "idle";
         if (!signal.aborted) error = operatorHint(error);
+        // An aborted request is a user-initiated interruption, not an upstream
+        // uncertainty: drop the route pin so the next request re-routes cleanly
+        // instead of failing continuesPin because the last assistant in the
+        // transcript now has stopReason "aborted" instead of "toolUse". An
+        // errored request keeps its pin on purpose: the scope retains
+        // uncertainty (mayHaveActions) and a route-changing implicit retry is
+        // rejected with "pending tool handoff does not match".
+        if (signal.aborted && pinKey) this.pins.delete(pinKey);
         this.lastError = signal.aborted ? "Cursor request aborted" : safeError(error, secrets);
         writer.fail(error, signal.aborted, secrets);
       } finally {
