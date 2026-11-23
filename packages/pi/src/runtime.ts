@@ -397,14 +397,20 @@ export class PiRustRuntime {
         // Extensions such as BTW copy this stream closure but supply their own stable session ID.
         // Keep those actors through tool results, separately from both the parent and one-shot summaries.
         const requestSession = typeof options.sessionId === "string" && options.sessionId.trim() ? options.sessionId : undefined;
-        // PI_CURSOR_STATELESS=1 forces stateless mode even when the host supplies a stable
-        // sessionId. Stateless mode sends the full transcript on every request (no Cursor
-        // upstream session/checkpoint), so the route pin machinery is bypassed and the model
-        // or reasoning level can change mid-turn. This costs more tokens on long conversations
-        // and loses Cursor's server-side conversation caching, but removes the pin-induced
-        // "pending tool handoff does not match" failures after an aborted tool turn.
+        // Mode selection: default is stateless (full transcript each request, no Cursor
+        // upstream session/checkpoint, no route pin machinery). This avoids the
+        // "pending tool handoff does not match" failures after an aborted tool turn and
+        // lets the model or reasoning level change mid-turn. The trade-off is more tokens
+        // on long conversations (full transcript vs incremental) and no Cursor server-side
+        // conversation caching; the model provider's own prompt cache still works as long
+        // as the prefix stays stable.
+        //
+        // PI_CURSOR_CHAT=1 opts back into the original chat mode (Cursor upstream session
+        // with checkpoint continuation, route pinning, incremental turns). PI_CURSOR_STATELESS=1
+        // is accepted as an explicit no-op for clarity and overrides PI_CURSOR_CHAT if both set.
         const forceStateless = env.PI_CURSOR_STATELESS === "1" || env.PI_CURSOR_STATELESS === "true";
-        const chat = !forceStateless && !!this.session && !!requestSession && options.cacheRetention !== "none";
+        const forceChat = !forceStateless && (env.PI_CURSOR_CHAT === "1" || env.PI_CURSOR_CHAT === "true");
+        const chat = forceChat && !!this.session && !!requestSession && options.cacheRetention !== "none";
         stateless = !chat;
         const requestKind = compat ? chat ? "compat/chat" : "compat/stateless" : chat ? requestSession === this.session!.sessionId ? "chat" : "child-chat" : "auxiliary/stateless";
         const logicalSession = chat ? compat ? [this.session!.sessionId, compat.owner, requestSession] : [this.session!.sessionId, requestSession] : randomUUID();
