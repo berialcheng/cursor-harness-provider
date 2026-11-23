@@ -38,7 +38,10 @@ const MAX_RETIRED: usize = 256;
 const PARK_TTL: Duration = Duration::from_secs(60 * 60);
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(30);
 const RUN_PATH: &str = "/agent.v1.AgentService/Run";
-const METADATA_TIMEOUT_MS: u64 = 5_000;
+/// Default metadata discovery timeout. Cursor's AvailableModels RPC can be
+/// slow for accounts with many models (100+); 5s timed out in practice.
+/// Overridable via PI_CURSOR_METADATA_TIMEOUT_MS (checked at call time).
+const METADATA_TIMEOUT_DEFAULT_MS: u64 = 15_000;
 const SYSTEM: u8 = 0;
 const USER: u8 = 1;
 const TEXT: u8 = 2;
@@ -417,7 +420,7 @@ impl Engine {
             &metadata_path,
             &access_token,
             metadata_request,
-            METADATA_TIMEOUT_MS,
+            tuning(None, "PI_CURSOR_METADATA_TIMEOUT_MS", METADATA_TIMEOUT_DEFAULT_MS),
         );
         tokio::pin!(base_call, metadata_call);
         let mut metadata = None;
@@ -3938,7 +3941,7 @@ mod tests {
                 "timeout" => {}
                 _ => unreachable!(),
             }
-            let rows = time::timeout(Duration::from_millis(METADATA_TIMEOUT_MS + 1_000), discover)
+            let rows = time::timeout(Duration::from_millis(METADATA_TIMEOUT_DEFAULT_MS + 1_000), discover)
                 .await???;
             assert_eq!(rows.as_array().expect("array").len(), 1);
             assert_eq!(rows[0]["id"], "default");
@@ -3974,7 +3977,7 @@ mod tests {
         response.send_response(http::Response::builder().status(503).body(())?, true)?;
         // The unanswered metadata request must not hold the base failure for its timeout.
         assert!(
-            time::timeout(Duration::from_millis(METADATA_TIMEOUT_MS / 2), discover)
+            time::timeout(Duration::from_millis(METADATA_TIMEOUT_DEFAULT_MS / 2), discover)
                 .await??
                 .is_err()
         );
