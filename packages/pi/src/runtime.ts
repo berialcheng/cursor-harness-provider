@@ -397,7 +397,14 @@ export class PiRustRuntime {
         // Extensions such as BTW copy this stream closure but supply their own stable session ID.
         // Keep those actors through tool results, separately from both the parent and one-shot summaries.
         const requestSession = typeof options.sessionId === "string" && options.sessionId.trim() ? options.sessionId : undefined;
-        const chat = !!this.session && !!requestSession && options.cacheRetention !== "none";
+        // PI_CURSOR_STATELESS=1 forces stateless mode even when the host supplies a stable
+        // sessionId. Stateless mode sends the full transcript on every request (no Cursor
+        // upstream session/checkpoint), so the route pin machinery is bypassed and the model
+        // or reasoning level can change mid-turn. This costs more tokens on long conversations
+        // and loses Cursor's server-side conversation caching, but removes the pin-induced
+        // "pending tool handoff does not match" failures after an aborted tool turn.
+        const forceStateless = env.PI_CURSOR_STATELESS === "1" || env.PI_CURSOR_STATELESS === "true";
+        const chat = !forceStateless && !!this.session && !!requestSession && options.cacheRetention !== "none";
         stateless = !chat;
         const requestKind = compat ? chat ? "compat/chat" : "compat/stateless" : chat ? requestSession === this.session!.sessionId ? "chat" : "child-chat" : "auxiliary/stateless";
         const logicalSession = chat ? compat ? [this.session!.sessionId, compat.owner, requestSession] : [this.session!.sessionId, requestSession] : randomUUID();
