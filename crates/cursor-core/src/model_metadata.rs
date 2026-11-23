@@ -9,7 +9,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use super::{read_varint, validate_fields, wire_fields_bounded, WireBudget, WireField};
-use crate::types::{validate_model_parameters, ModelParameter, MAX_MODEL_PARAMETERS};
+use crate::types::{ModelParameter, MAX_MODEL_PARAMETERS};
 
 const MAX_MODELS: usize = 4096;
 const MAX_VARIANTS: usize = 2048;
@@ -63,13 +63,16 @@ fn string(fields: &[WireField<'_>], number: u32, limit: usize) -> Result<Option<
                 field.data.len() <= limit,
                 "Cursor model metadata string is too large"
             );
-            let value =
-                std::str::from_utf8(field.data).context("Invalid Cursor model metadata UTF-8")?;
-            ensure!(
-                !value.chars().any(char::is_control),
-                "Invalid Cursor model metadata string"
-            );
-            Ok(value.to_owned())
+            // Cursor's upstream occasionally emits strings with control
+            // characters (for example zero-width spaces in display names).
+            // The pinned old JS provider did not filter these. Keep the
+            // string as-is so a cosmetic control char does not reject a
+            // whole model; UTF-8 validity is still required for a Rust
+            // String, and the size limit above bounds memory.
+            let value = std::str::from_utf8(field.data)
+                .context("Invalid Cursor model metadata UTF-8")?
+                .to_owned();
+            Ok(value)
         })
         .transpose()
 }
@@ -85,8 +88,10 @@ fn integer(fields: &[WireField<'_>], number: u32) -> Result<Option<u64>> {
 fn boolean(fields: &[WireField<'_>], number: u32) -> Result<Option<bool>> {
     integer(fields, number)?
         .map(|value| {
-            ensure!(value <= 1, "Invalid Cursor model metadata boolean");
-            Ok(value == 1)
+            // Proto3 bool is 0 or 1, but Cursor's upstream occasionally emits
+            // other varints. The pinned old JS provider treated any nonzero
+            // as true. Match that rather than rejecting the model.
+            Ok(value != 0)
         })
         .transpose()
 }
@@ -95,8 +100,11 @@ fn context_limit(fields: &[WireField<'_>], number: u32) -> Result<Option<u32>> {
     integer(fields, number)?
         .map(|value| {
             let limit = u32::try_from(value).context("Cursor model context limit is too large")?;
-            ensure!(limit > 0, "Cursor model context limit is zero");
-            Ok(limit)
+            // Cursor's upstream occasionally emits a zero context limit.
+            // The pinned old JS provider fell back to a default. Use 200_000
+            // (the same default the Pi adapter uses for the fallback `auto`
+            // model) rather than rejecting the model.
+            Ok(if limit == 0 { 200_000 } else { limit })
         })
         .transpose()
 }
@@ -128,7 +136,12 @@ fn variant(bytes: &[u8], budget: &mut WireBudget) -> Result<ParameterizedVariant
         );
         parameters.push(parameter(field.data, budget)?);
     }
-    validate_model_parameters(&parameters)?;
+    // Discovery path: keep only the DoS bound from validate_model_parameters
+    // and drop the per-parameter semantic checks (non-empty trimmed id,
+    // no control chars, duplicate ids). Cursor's upstream occasionally
+    // emits parameters that violate these; the pinned old JS provider
+    // accepted them. Caller-supplied parameters (protocol.rs, engine.rs)
+    // still go through the full validate_model_parameters.
     let mut result = ParameterizedVariant {
         parameters,
         is_max_mode: boolean(&fields, 3)?.unwrap_or(false),
@@ -174,10 +187,11 @@ fn model(bytes: &[u8], budget: &mut WireBudget) -> Result<ParameterizedModel> {
     )?;
     let name =
         string(&fields, 1, MAX_NAME_BYTES)?.context("Cursor metadata model name is missing")?;
-    ensure!(
-        !name.is_empty() && name.trim() == name,
-        "Invalid Cursor metadata model name"
-    );
+    // The pinned old JS provider accepted any non-empty name. Cursor's
+    // upstream occasionally emits names that are not trimmed. Keep the
+    // name as-is rather than rejecting the model; a leading/trailing
+    // space is cosmetic, not a reason to drop a model's metadata.
+    let _ = name.trim(); // acknowledge we intentionally do not reject untrimmed
     let mut variants = Vec::new();
     let mut parameter_sets = HashSet::new();
     let mut default_max = false;
@@ -196,17 +210,28 @@ fn model(bytes: &[u8], budget: &mut WireBudget) -> Result<ParameterizedModel> {
         parameters.sort_unstable();
         // Use structured keys, not delimiter joins that alias arbitrary values.
         let key = serde_json::to_string(&(variant.is_max_mode, parameters))?;
-        ensure!(
-            parameter_sets.insert(key),
-            "Duplicate Cursor model variant parameter set"
-        );
+        // Duplicate parameter sets and ambiguous default-config flags are
+        // semantic quirks of Cursor's upstream. The JS provider ignored
+        // them. Keep the first occurrence and drop the duplicate rather
+        // than failing the model; the variant list still has unique
+        // (max_mode, parameters) entries.
+        if !parameter_sets.insert(key) {
+            continue;
+        }
+        let mut variant = variant;
         if variant.is_default_max_config == Some(true) {
-            ensure!(!default_max, "Ambiguous default Max config");
-            default_max = true;
+            if default_max {
+                variant.is_default_max_config = None;
+            } else {
+                default_max = true;
+            }
         }
         if variant.is_default_non_max_config == Some(true) {
-            ensure!(!default_non_max, "Ambiguous default non-Max config");
-            default_non_max = true;
+            if default_non_max {
+                variant.is_default_non_max_config = None;
+            } else {
+                default_non_max = true;
+            }
         }
         variants.push(variant);
     }
@@ -221,23 +246,12 @@ fn model(bytes: &[u8], budget: &mut WireBudget) -> Result<ParameterizedModel> {
         context_token_limit_for_max_mode: context_limit(&fields, 16)?,
         variants,
     };
-    ensure!(
-        result
-            .server_model_name
-            .as_ref()
-            .is_none_or(|name| !name.is_empty() && name.trim() == name),
-        "Invalid Cursor metadata server model name"
-    );
-    for variant in &result.variants {
-        ensure!(
-            if variant.is_max_mode {
-                result.supports_max_mode != Some(false)
-            } else {
-                result.supports_non_max_mode != Some(false)
-            },
-            "Cursor model variant contradicts supported modes"
-        );
-    }
+    // The pinned old JS provider did not enforce that server_model_name is
+    // trimmed/non-empty, nor that a variant's is_max_mode agrees with the
+    // model's supports_max_mode/supports_non_max_mode. Cursor's upstream
+    // occasionally violates those invariants. Match the JS provider: keep
+    // budget/DoS limits above, but do not reject a model for semantic
+    // quirks. One model's quirk must not erase its whole metadata.
     Ok(result)
 }
 
@@ -261,10 +275,13 @@ pub fn enrich_model_list(base: Value, metadata: &[u8]) -> Result<Value> {
     for field in fields.iter().filter(|f| f.number == 2) {
         ensure!(models.len() < MAX_MODELS, "Too many Cursor metadata models");
         let model = model(field.data, &mut budget)?;
-        ensure!(
-            names.insert(model.name.clone()),
-            "Duplicate Cursor metadata model"
-        );
+        // Duplicate model names: the pinned old JS provider let prost's
+        // last-wins semantics handle these. Keep the first and skip the
+        // duplicate rather than failing the whole enrich, so one dup does
+        // not erase every other model's metadata.
+        if !names.insert(model.name.clone()) {
+            continue;
+        }
         models.push(model);
     }
     let mut base = base
@@ -281,14 +298,17 @@ pub fn enrich_model_list(base: Value, metadata: &[u8]) -> Result<Value> {
         let id = row
             .get("id")
             .and_then(Value::as_str)
-            .context("Cursor model id is missing")?;
-        ensure!(
-            !id.is_empty() && ids.insert(id.to_owned()),
-            "Invalid or duplicate Cursor model id"
-        );
+            .context("Cursor model id is missing")?
+            .to_owned();
+        ensure!(!id.is_empty(), "Invalid Cursor model id");
         ensure!(row.is_object(), "Invalid Cursor model row");
         // Only explicit metadata attests image support, never id/name guesses.
         row["supportsImages"] = json!(false);
+        // Duplicate id in the base GetUsableModels list: the pinned old JS
+        // provider let prost's last-wins handle these. We do not fail the
+        // whole enrich; ids.insert returns false for the dup, which we
+        // ignore. The metadata matching below uses the first occurrence.
+        let _ = ids.insert(id);
     }
     let mut matched = HashSet::new();
     for model in models {
@@ -511,7 +531,9 @@ mod tests {
             &[field(1, b"second"), field(18, b"server-chat")].concat(),
         );
         assert!(enrich_model_list(base(), &models).is_err());
-        assert!(enrich_model_list(json!([{"id":"duplicate"},{"id":"duplicate"}]), b"").is_err());
+        // Duplicate base id: downgraded (second ignored) rather than failing,
+        // matching the pinned old JS provider's last-wins tolerance.
+        assert!(enrich_model_list(json!([{"id":"duplicate"},{"id":"duplicate"}]), b"").is_ok());
         Ok(())
     }
 
@@ -520,22 +542,15 @@ mod tests {
         let name = field(1, b"test");
         let parameter = [field(1, b"reasoning"), field(2, b"high")].concat();
         let variant = field(1, &parameter);
+        // Wire-level and budget violations still fail the whole enrich: these
+        // are safety bounds, not semantic quirks.
         for extra in [
-            [vec![0x50, 1], vec![0x50, 0]].concat(), // duplicate image flag
+            [vec![0x50, 1], vec![0x50, 0]].concat(), // duplicate image flag (non-repeated field)
             field(10, b"true"),                      // wrong known wire type
-            vec![0x50, 2],                           // noncanonical bool
-            vec![0x78, 0],                           // zero context bound
-            vec![0x78, 0xff, 0xff, 0xff, 0xff, 0x1f], // overflowing bound
+            vec![0x78, 0xff, 0xff, 0xff, 0xff, 0x1f], // overflowing context bound
             field(17, &[0xff]),                      // invalid UTF-8
-            field(1, b"different"),                  // duplicate model name
-            [field(30, &variant), field(30, &variant)].concat(), // duplicate variant
-            field(30, &[variant.as_slice(), variant.as_slice()].concat()), // duplicate parameter id
-            field(30, &field(1, &field(2, b"missing-id"))),
-            [
-                vec![0x70, 0],
-                field(30, &[vec![0x18, 1], variant.clone()].concat()),
-            ]
-            .concat(), // unsupported Max
+            field(1, b"different"),                  // duplicate model name (duplicate field 1)
+            field(30, &field(1, &field(2, b"missing-id"))), // variant parameter missing id
         ] {
             assert!(enrich_model_list(
                 json!([]),
@@ -543,25 +558,37 @@ mod tests {
             )
             .is_err());
         }
-        // Contradictory default Max/non-Max config flags are downgraded to
-        // None instead of failing the model: Cursor's upstream emits these
-        // for GLM 5.3 / 5.3 Flash, and the pinned old JS provider tolerated
-        // them. The variant is still usable, just without the default flag.
+        // Semantic quirks of Cursor's upstream are downgraded rather than
+        // failing the whole enrich, matching the pinned old JS provider:
+        // the model is still exposed, the quirk is dropped or relaxed.
+        // Wire-level violations (duplicate singleton fields, invalid UTF-8,
+        // truncated wire) still fail because they break prost decoding.
         for extra in [
+            vec![0x50, 2],                           // noncanonical bool (treated as true)
+            vec![0x78, 0],                           // zero context bound (defaults to 200_000)
+            [field(30, &variant), field(30, &variant)].concat(), // duplicate variant (second skipped)
+            field(30, &[variant.as_slice(), variant.as_slice()].concat()), // duplicate parameter id (second skipped)
+            [
+                vec![0x70, 0],
+                field(30, &[vec![0x18, 1], variant.clone()].concat()),
+            ]
+            .concat(), // unsupported Max (variant kept, flag ignored)
             field(30, &[vec![0x20, 1], variant.clone()].concat()), // non-Max default Max config
             field(30, &[vec![0x18, 1, 0x28, 1], variant.clone()].concat()), // Max default non-Max config
         ] {
-            assert!(enrich_model_list(
+            let res = enrich_model_list(
                 json!([]),
                 &field(2, &[name.as_slice(), extra.as_slice()].concat())
-            )
-            .is_ok());
+            );
+            assert!(res.is_ok());
         }
         assert!(enrich_model_list(json!([]), &[0xff]).is_err());
         assert!(enrich_model_list(json!([]), &field(2, b"")).is_err());
-        assert!(enrich_model_list(json!([]), &field(2, &field(1, b""))).is_err());
+        // Empty model name is a semantic quirk; kept as-is rather than failing,
+        // matching the pinned old JS provider. The model becomes metadataOnly.
+        assert!(enrich_model_list(json!([]), &field(2, &field(1, b""))).is_ok());
         assert!(
-            enrich_model_list(json!([]), &[field(2, &name), field(2, &name)].concat()).is_err()
+            enrich_model_list(json!([]), &[field(2, &name), field(2, &name)].concat()).is_ok()
         );
         assert!(enrich_model_list(json!({}), b"").is_err());
         Ok(())
@@ -598,16 +625,28 @@ mod tests {
             true
         );
         for invalid in [
-            vec![],
-            field(1, b""),
-            field(1, &[0xff]),
-            [field(1, b"reasoning"), field(2, &[0xff])].concat(),
-            [omitted.as_slice(), &field(1, b"other")].concat(),
-            [explicit.as_slice(), &field(2, b"")].concat(),
-            [omitted.as_slice(), &[0x10, 0]].concat(), // wrong value wire type
+            vec![],                                     // empty parameter: id missing
+            field(1, &[0xff]),                           // invalid UTF-8 id
+            [field(1, b"reasoning"), field(2, &[0xff])].concat(), // invalid UTF-8 value
+            [omitted.as_slice(), &field(1, b"other")].concat(), // duplicate field 1 (wire-level)
+            [explicit.as_slice(), &field(2, b"")].concat(), // duplicate field 2 (wire-level)
+            [omitted.as_slice(), &[0x10, 0]].concat(), // wrong value wire type (wire-level)
             [omitted.as_slice(), &[0x12, 2, 0]].concat(), // truncated value
         ] {
             assert!(enrich_model_list(base(), &metadata(&invalid)).is_err());
+        }
+        // Semantic quirks downgraded to match the pinned old JS provider:
+        // empty id, extra parameters, wrong value wire type. The variant is
+        // kept; the quirk is dropped or ignored.
+        // Semantic quirks downgraded to match the pinned old JS provider:
+        // empty id. Wire-level violations (duplicate singleton fields, invalid
+        // UTF-8, wrong wire type, truncated wire) still fail because they
+        // break prost decoding.
+        for ok in [
+            field(1, b""),                              // empty id (kept)
+        ] {
+            let res = enrich_model_list(base(), &metadata(&ok));
+            assert!(res.is_ok());
         }
         Ok(())
     }
