@@ -5,8 +5,11 @@ import { randomUUID } from "node:crypto";
 import type { RustEngine, RustStream } from "../index.js";
 import { createCursorNativeStream } from "../cursor-protocol/stream/native-core.js";
 import { destroyAllIdleBridges, activeBridges } from "../cursor-protocol/stream/bridge-session.js";
+import { discoverCursorCatalog } from "../cursor-protocol/stream/model-discovery.js";
+import { augmentCursorModels } from "../cursor-protocol/models/parameterized.js";
 
-const AGENT = "https://agentn.us.api5.cursor.sh";
+// Agent endpoint is HTTP/2 only; model discovery uses cursor-protocol's
+// callUnaryOverH2 (via discoverCursorCatalog), not fetch.
 
 interface StartInput {
   scope: string; modelId: string; modelParameters?: Array<{ id: string; value: string }>;
@@ -258,32 +261,13 @@ export class JsEngine implements RustEngine {
     });
   }
 
-  async listModels(accessToken: string, url?: string): Promise<string> {
-    const base = url || AGENT;
-    const headers = { "content-type": "application/json", "connect-protocol-version": "1", authorization: `Bearer ${accessToken}`, "x-cursor-client-version": "2026.10.22-27dcf5f", "x-cursor-client-type": "cli", "x-ghost-mode": "true" };
-    const res = await fetch(base + "/agent.v1.AgentService/GetUsableModels", { method: "POST", headers, body: "{}", signal: AbortSignal.timeout(15000) });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    // Normalize "default" → "auto" with requestedModelId, the same way minjie's
-    // normalizeDisplayModel does, so OpenCode's catalogModel can set modelID
-    // to the actual Cursor server id while exposing "auto" to the user.
-    const models = (data.models ?? []).map((m: any) => {
-      const rawId = String(m.id);
-      const isDefault = rawId === "default";
-      return {
-        id: isDefault ? "auto" : rawId,
-        name: String(m.name || (isDefault ? "Auto" : rawId)),
-        reasoning: !!m.reasoning,
-        contextWindow: Number(m.contextWindow) || 200000,
-        maxTokens: Number(m.maxTokens) || 64000,
-        supportsImages: false,
-        ...(isDefault ? { requestedModelId: "default" } : {}),
-      };
-    });
-    try {
-      const meta = await fetch("https://api2.cursor.sh/aiserver.v1.AiService/AvailableModels", { method: "POST", headers, body: JSON.stringify({ use_model_parameters: true, do_not_use_markdown: true }), signal: AbortSignal.timeout(15000) });
-      if (meta.ok) { const md = await meta.json(); for (const m of (md.models ?? [])) { const name = String(m.name || m.serverModelName || ""); const match = models.find((x: any) => x.id === name || x.id === m.serverModelName || x.name === name); if (match) match.supportsImages = m.supportsImages === true; else models.push({ id: name, name: String(m.clientDisplayName || name), reasoning: false, contextWindow: Number(m.contextTokenLimit) || 200000, maxTokens: 64000, supportsImages: m.supportsImages === true, metadataOnly: true }); } }
-    } catch {}
+  async listModels(accessToken: string, _url?: string): Promise<string> {
+    // Use cursor-protocol's HTTP/2 model discovery (the agent endpoint is HTTP/2 only,
+    // so fetch/HTTP/1.1 fails). discoverCursorCatalog runs both GetUsableModels and
+    // AvailableModels over HTTP/2 via callUnaryOverH2, then augmentCursorModels merges
+    // the parameterized metadata and normalizes "default" → "auto" with requestedModelId.
+    const catalog = await discoverCursorCatalog(accessToken);
+    const models = augmentCursorModels(catalog.rawModels, catalog.parameterizedModels);
     return JSON.stringify(models);
   }
 
