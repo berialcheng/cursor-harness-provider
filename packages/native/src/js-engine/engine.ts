@@ -133,10 +133,10 @@ class JsStream implements RustStream {
     const json = JSON.stringify(event);
     if (this.resolve) { const r = this.resolve; this.resolve = null; r(json); return; } this.events.push(json);
   }
-  private finish() {
+  private finish(keepBridge = false) {
     if (this.done) return;
     this.done = true;
-    try { this.bridge.end(); } catch {}
+    if (!keepBridge) { try { this.bridge.end(); } catch {} }
     if (this.resolve) { const r = this.resolve; this.resolve = null; r(null); }
   }
   async nextEvent(): Promise<string | null | undefined> {
@@ -206,8 +206,9 @@ export class JsEngine implements RustEngine {
       type: "function", function: { name: String(t.name || ""), description: String(t.description || ""), parameters: t.parameters || t.inputSchema || { type: "object" } },
     }));
     const mcpTools = openaiTools.length ? buildMcpToolDefinitions(openaiTools as any) : [];
+    const requestTurns = parsed.inFlightTurn ? [...parsed.turns, parsed.inFlightTurn] : parsed.turns;
     const payload = buildCursorRequest({
-      modelId, systemPrompt: parsed.systemPrompt, userText: parsed.userText, turns: parsed.turns,
+      modelId, systemPrompt: parsed.systemPrompt, userText: parsed.userText, turns: requestTurns,
       conversationId: input.scope.slice(0, 36) || randomUUID(), maxMode: !!input.maxMode,
       cursorModelParameters: (input.modelParameters ?? []).map(p => ({ id: p.id, value: p.value })),
       mcpTools, userImages: (parsed.userImages || []) as any,
