@@ -4,6 +4,7 @@
 import { randomUUID } from "node:crypto";
 import type { RustEngine, RustStream } from "../index.js";
 import { createCursorNativeStream } from "../cursor-protocol/stream/native-core.js";
+import { destroyAllIdleBridges, activeBridges } from "../cursor-protocol/stream/bridge-session.js";
 
 const AGENT = "https://agentn.us.api5.cursor.sh";
 
@@ -122,6 +123,7 @@ class JsStream implements RustStream {
         const rId = idx === undefined ? "r" : "r" + idx;
 
         if (type === "text_start") {
+          rustEvent = { type: "text-start", id: tId };
         } else if (type === "text_delta") {
           rustEvent = { type: "text-delta", id: tId, delta: ev.delta || "" };
         } else if (type === "text_end") {
@@ -164,6 +166,7 @@ class JsStream implements RustStream {
           rustEvent = { type: "error", error: String(err?.errorMessage || err?.message || "unknown error") };
         }
 
+        if (rustEvent) this.push(JSON.stringify(rustEvent));
       }
     } catch (e) {
       this.push(JSON.stringify({ type: "error", error: String((e as Error).message) }));
@@ -181,6 +184,22 @@ class JsStream implements RustStream {
     if (this.done) return;
     this.done = true;
     if (this.resolve) { const r = this.resolve; this.resolve = null; r(null); }
+    // Clean up HTTP/2 bridges so the host process can exit. cursor-protocol
+    // parks the bridge in an idle pool after stream done for reuse by the next
+    // turn, but parkIdleBridge may run after the done event (on bridge stream
+    // close), so the bridge can still be in activeBridges when we get here.
+    // Use setImmediate to let parkIdleBridge register first, then destroy
+    // both active and idle bridges. The underlying HTTP/2 session would
+    // otherwise keep the event loop alive.
+    setImmediate(() => {
+      try {
+        for (const [, active] of activeBridges) {
+          try { active.bridge.end(); } catch { /* best effort */ }
+        }
+        activeBridges.clear();
+        destroyAllIdleBridges();
+      } catch { /* best effort during teardown */ }
+    });
   }
 
   async nextEvent(): Promise<string | null | undefined> {
@@ -202,17 +221,30 @@ export class JsEngine implements RustEngine {
   async start(request: string, accessToken: string): Promise<RustStream> {
     const input: StartInput = JSON.parse(request);
     const { messages, systemPrompt, tools } = toPiContext(input);
-    const modelId = resolveModelId(input.modelId);
 
+    // Keep model.id as the original id (e.g. "auto") so cursor-protocol's
+    // applyNativeCursorRouting can match it against rawRoutingByModelId. The
+    // routing map sets body.cursor_model_id to the actual Cursor server id
+    // (e.g. "default" for "auto"), so resolveRequestedModelId does not fall
+    // back to concatenating model+effort into invalid ids like "default-none".
     const model = {
-      id: modelId,
+      id: input.modelId,
       api: "cursor-native",
       provider: "cursor",
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     };
 
+    // Build a minimal rawRoutingByModelId for this model: route the empty-effort
+    // (default) and any effort level to the resolved Cursor server id. This
+    // covers the common case: model.id "auto" → cursor_model_id "default".
+    const resolvedId = resolveModelId(input.modelId);
+    const rawRoutingByModelId = new Map<string, Record<string, { modelId: string }>>([
+      [input.modelId, { "": { modelId: resolvedId } }],
+    ]);
+
     const streamFn = createCursorNativeStream({
       getAccessToken: async () => accessToken,
+      getRawModelRoutingByModelId: () => rawRoutingByModelId,
     });
 
     const piStream = streamFn(model, { messages, systemPrompt, tools }, {
@@ -232,7 +264,22 @@ export class JsEngine implements RustEngine {
     const res = await fetch(base + "/agent.v1.AgentService/GetUsableModels", { method: "POST", headers, body: "{}", signal: AbortSignal.timeout(15000) });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
-    const models = (data.models ?? []).map((m: any) => ({ id: String(m.id), name: String(m.name || m.id), reasoning: !!m.reasoning, contextWindow: Number(m.contextWindow) || 200000, maxTokens: Number(m.maxTokens) || 64000, supportsImages: false }));
+    // Normalize "default" → "auto" with requestedModelId, the same way minjie's
+    // normalizeDisplayModel does, so OpenCode's catalogModel can set modelID
+    // to the actual Cursor server id while exposing "auto" to the user.
+    const models = (data.models ?? []).map((m: any) => {
+      const rawId = String(m.id);
+      const isDefault = rawId === "default";
+      return {
+        id: isDefault ? "auto" : rawId,
+        name: String(m.name || (isDefault ? "Auto" : rawId)),
+        reasoning: !!m.reasoning,
+        contextWindow: Number(m.contextWindow) || 200000,
+        maxTokens: Number(m.maxTokens) || 64000,
+        supportsImages: false,
+        ...(isDefault ? { requestedModelId: "default" } : {}),
+      };
+    });
     try {
       const meta = await fetch("https://api2.cursor.sh/aiserver.v1.AiService/AvailableModels", { method: "POST", headers, body: JSON.stringify({ use_model_parameters: true, do_not_use_markdown: true }), signal: AbortSignal.timeout(15000) });
       if (meta.ok) { const md = await meta.json(); for (const m of (md.models ?? [])) { const name = String(m.name || m.serverModelName || ""); const match = models.find((x: any) => x.id === name || x.id === m.serverModelName || x.name === name); if (match) match.supportsImages = m.supportsImages === true; else models.push({ id: name, name: String(m.clientDisplayName || name), reasoning: false, contextWindow: Number(m.contextTokenLimit) || 200000, maxTokens: 64000, supportsImages: m.supportsImages === true, metadataOnly: true }); } }
@@ -240,8 +287,21 @@ export class JsEngine implements RustEngine {
     return JSON.stringify(models);
   }
 
-  async remove(_scope: string): Promise<void> {}
-  shutdown(): void {}
+  async remove(_scope: string): Promise<void> {
+    // Clean up bridges on scope removal (OpenCode calls this after tool turns).
+    try {
+      for (const [, active] of activeBridges) { try { active.bridge.end(); } catch {} }
+      activeBridges.clear();
+      destroyAllIdleBridges();
+    } catch { /* best effort during teardown */ }
+  }
+  shutdown(): void {
+    try {
+      for (const [, active] of activeBridges) { try { active.bridge.end(); } catch {} }
+      activeBridges.clear();
+      destroyAllIdleBridges();
+    } catch { /* best effort during teardown */ }
+  }
   resourceStats(): string { return JSON.stringify({ actors: 0, bytes: 0 }); }
   async maintainCache(_scope: string, _apply?: boolean): Promise<string> { return JSON.stringify({}); }
   async getUsage(_accessToken: string): Promise<string> { return JSON.stringify({}); }

@@ -8,7 +8,7 @@ import { JsEngine, jsNativeVersion } from "./js-engine/engine.js";
 // Re-export cursor-protocol's createCursorNativeStream so hosts (Pi) can use it
 // directly as a streamSimple, bypassing the RustEngine/RustStream bridge.
 export { createCursorNativeStream } from "./cursor-protocol/stream/native-core.js";
-export { destroyAllIdleBridges } from "./cursor-protocol/stream/bridge-session.js";
+export { destroyAllIdleBridges, activeBridges } from "./cursor-protocol/stream/bridge-session.js";
 export type { CursorNativeStreamConfig } from "./cursor-protocol/stream/types.js";
 export interface RustStream {
   nextEvent(): Promise<string | null | undefined>;
