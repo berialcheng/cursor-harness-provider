@@ -10,6 +10,9 @@ import { JsEngine, jsNativeVersion } from "./js-engine/engine.js";
 export { createCursorNativeStream } from "./cursor-protocol/stream/native-core.js";
 export { destroyAllIdleBridges, activeBridges } from "./cursor-protocol/stream/bridge-session.js";
 export type { CursorNativeStreamConfig } from "./cursor-protocol/stream/types.js";
+// Re-export auth helpers so hosts (OpenCode) share the same cursor-protocol layer.
+export { createCursorAuthClient, getTokenExpiry, type CursorCredentials } from "./cursor-protocol/auth/oauth.js";
+export { redactSecrets } from "./cursor-protocol/utils/security.js";
 export interface RustStream {
   nextEvent(): Promise<string | null | undefined>;
   cancel(): void;

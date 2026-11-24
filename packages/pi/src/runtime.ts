@@ -365,12 +365,11 @@ export class PiRustRuntime {
     const catalog0 = (this.activeAccount && this.activeEndpoint === agentUrl0)
       ? this.catalogs.get(this.activeAccount) : undefined;
     const rawRoutingByModelId = catalog0?.rawRoutingByModelId() ?? new Map();
-    // cursor-protocol's applyNativeCursorRouting uses the "" (default effort) route to
-    // set body.cursor_model_id. The Pi catalog's parameterized variant picker may
-    // route "auto" to "auto-smart" with parameters, but cursor-protocol's own
-    // normalizeDisplayModel (used by the direct path) expects "auto" → "default"
-    // (no parameters). Override the "auto" entry to match minjie's behavior so the
-    // upstream Cursor session stays consistent across model switches.
+    // The Pi catalog's parameterized variant picker routes "auto" to "auto-smart"
+    // with parameters (optimize_for=balanced), but the upstream Cursor session
+    // expects "auto" → "default" (no parameters) to keep context stable across
+    // model switches. Override the "auto" entry so body.cursor_model_id stays
+    // "default", consistent with the normalizeDisplayModel convention.
     if (model.id === "auto") {
       rawRoutingByModelId.set("auto", { "": { modelId: "default" }, none: { modelId: "default" } });
     }

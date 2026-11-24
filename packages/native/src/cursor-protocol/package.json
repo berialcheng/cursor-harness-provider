@@ -1,15 +1,16 @@
 {
-  "name": "pi-cursor",
+  "name": "@cursor-harness-provider/cursor-protocol",
   "version": "1.4.39",
-  "description": "Native Cursor provider for Pi Coding Agent (OAuth + Connect/protobuf streamSimple)",
+  "description": "Cursor Connect/protobuf protocol layer (shared JS core for Pi and OpenCode)",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://gitlab.com/booking-com/personal/minjie.ni/pi-cursor.git"
+    "url": "git+https://github.com/berialcheng/cursor-harness-provider.git",
+    "directory": "packages/native/src/cursor-protocol"
   },
-  "homepage": "https://gitlab.com/booking-com/personal/minjie.ni/pi-cursor#readme",
+  "homepage": "https://github.com/berialcheng/cursor-harness-provider#readme",
   "bugs": {
-    "url": "https://gitlab.com/booking-com/personal/minjie.ni/pi-cursor/-/issues"
+    "url": "https://github.com/berialcheng/cursor-harness-provider/issues"
   },
   "type": "module",
   "main": "./dist/index.js",

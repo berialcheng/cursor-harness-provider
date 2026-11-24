@@ -1,7 +1,7 @@
 /**
  * Adapted from pi-cursor 1.4.39 src/stream/context-normalize.ts (MIT, Rahul Arya;
- * upstream ef3cafb5c38081ce6e06df8e594241aabd9621e3). MIT notice is retained in
- * vendor/pi-cursor/LICENSE. Pure prompt framing only, no upstream stream/client.
+ * upstream ef3cafb5c38081ce6e06df8e594241aabd9621e3). Pure prompt framing only,
+ * no upstream stream/client.
  *
  * V3 adaptation: user images are file/mediaType parts, never OpenAI image URLs.
  * Keep real mixed user tasks and all meaningful recovery memory; fold only

@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Plugin, Model, Provider, Integration, Credential } from "@opencode/plugin";
 import { createNativeModel, PROVIDER_ID, PACKAGE_ID, SESSION_HEADER, WORKSPACE_HEADER, REQUEST_KIND_HEADER, type NativeModelOptions } from "./model.js";
-import { createCursorAuthClient, type CursorCredentials } from "../../../vendor/pi-cursor/src/auth/oauth.js";
 import { createRustEngine } from "@cursor-harness-provider/native";
+import { createCursorAuthClient, type CursorCredentials, getTokenExpiry } from "@cursor-harness-provider/native";
 interface CursorModel { id: string; name: string; reasoning: boolean; contextWindow: number; maxTokens: number; requestedModelId?: string; parameters?: unknown[]; requiresMaxMode?: boolean; supportsImages?: boolean; metadataOnly?: boolean; }
 
 const providerID = PROVIDER_ID as Provider.ID;
@@ -152,7 +152,7 @@ const plugin: Plugin.Plugin = {
             const { verifier, uuid, loginUrl } = await auth.generateParams();
             const callback = auth.poll(uuid, verifier, { signal: lifecycle.signal }).then(tokens => {
               // Reuse the tested upstream expiry decoder, not a fabricated TTL.
-              return import("../../../vendor/pi-cursor/src/auth/oauth.js").then(({ getTokenExpiry }) => oauthCredential({ access: tokens.accessToken, refresh: tokens.refreshToken, expires: getTokenExpiry(tokens.accessToken) }));
+              return Promise.resolve(oauthCredential({ access: tokens.accessToken, refresh: tokens.refreshToken, expires: getTokenExpiry(tokens.accessToken) }));
             });
             void callback.catch(() => {});
             return { url: loginUrl, instructions: "Sign in to the Cursor subscription account you want to use.", mode: "auto", callback };

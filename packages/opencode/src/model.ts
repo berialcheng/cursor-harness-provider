@@ -4,7 +4,7 @@ import type { LanguageModelV3, LanguageModelV3CallOptions, LanguageModelV3Conten
 import { inlineImage, nativeReasoning, requestHeader, validateOptions } from "./adapter.js";
 import { createRustEngine, type RustEngine, type RustStream } from "@cursor-harness-provider/native";
 import { withDeadline } from "@cursor-harness-provider/native/lifecycle";
-import { redactSecrets } from "../../../vendor/pi-cursor/src/utils/security.js";
+import { redactSecrets } from "@cursor-harness-provider/native";
 
 export { nativeVersion, createRustEngine } from "@cursor-harness-provider/native";
 export const PROVIDER_ID = "cursor-native";
