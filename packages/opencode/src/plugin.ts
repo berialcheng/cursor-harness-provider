@@ -164,7 +164,7 @@ const plugin: Plugin.Plugin = {
       }));
       await track(ctx.provider.transform(editor => {
         if (stopped) return;
-        editor.add({ info: { id: providerID, name: "Cursor Native (Rust)", activation: "enabled", integrationID, package: "aisdk:" + PACKAGE_ID, settings: { cursorNativeActivation: activation } }, models: inventory.map(catalogModel) });
+        editor.add({ info: { id: providerID, name: "Cursor Native (JS)", activation: "enabled", integrationID, package: "aisdk:" + PACKAGE_ID, settings: { cursorNativeActivation: activation } }, models: inventory.map(catalogModel) });
       }));
       // Rust already applies bounded safe recovery. Do not multiply it by
       // host retries of fatal protocol/lifecycle failures or uncertain actions.
