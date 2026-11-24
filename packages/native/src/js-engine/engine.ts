@@ -113,18 +113,25 @@ class JsStream implements RustStream {
 
         let rustEvent: Record<string, unknown> | null = null;
 
+        // Pi events use underscores: text_start, text_delta, etc.
+        // RustStream expects hyphens: text-start, text-delta, etc.
+        // cursor-protocol may emit multiple text/thinking blocks (e.g. text → thinking → text).
+        // Pi's PiEventWriter.open() dedupes by kind+id, so each block needs a unique id.
+        const idx = ev.contentIndex as number | undefined;
+        const tId = idx === undefined ? "t" : "t" + idx;
+        const rId = idx === undefined ? "r" : "r" + idx;
+
         if (type === "text_start") {
-          rustEvent = { type: "text-start", id: "t" };
         } else if (type === "text_delta") {
-          rustEvent = { type: "text-delta", id: "t", delta: ev.delta || "" };
+          rustEvent = { type: "text-delta", id: tId, delta: ev.delta || "" };
         } else if (type === "text_end") {
-          rustEvent = { type: "text-end", id: "t" };
+          rustEvent = { type: "text-end", id: tId };
         } else if (type === "thinking_start") {
-          rustEvent = { type: "reasoning-start", id: "r" };
+          rustEvent = { type: "reasoning-start", id: rId };
         } else if (type === "thinking_delta") {
-          rustEvent = { type: "reasoning-delta", id: "r", delta: ev.delta || "" };
+          rustEvent = { type: "reasoning-delta", id: rId, delta: ev.delta || "" };
         } else if (type === "thinking_end") {
-          rustEvent = { type: "reasoning-end", id: "r" };
+          rustEvent = { type: "reasoning-end", id: rId };
         } else if (type === "toolcall_start") {
           // Tool call started: don't emit yet, wait for toolcall_end
         } else if (type === "toolcall_delta") {
@@ -157,7 +164,6 @@ class JsStream implements RustStream {
           rustEvent = { type: "error", error: String(err?.errorMessage || err?.message || "unknown error") };
         }
 
-        if (rustEvent) this.push(JSON.stringify(rustEvent));
       }
     } catch (e) {
       this.push(JSON.stringify({ type: "error", error: String((e as Error).message) }));

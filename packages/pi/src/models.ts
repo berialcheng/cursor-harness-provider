@@ -221,4 +221,29 @@ export class CursorCatalog {
     if (!route) throw new Error(`Cursor does not advertise reasoning level ${reasoning} for this model`);
     return structuredClone(route);
   }
+  /**
+   * Build a rawModelRoutingByModelId map for cursor-protocol's
+   * applyNativeCursorRouting: modelId → { effort → { modelId, parameters, requiresMaxMode } }.
+   * The "" (empty effort) entry is the default route for each model.
+   */
+  rawRoutingByModelId(): Map<string, Record<string, { modelId: string; parameters?: ModelParameter[]; requiresMaxMode?: boolean; requestedMaxMode?: boolean }>> {
+    const lookup = new Map<string, Record<string, { modelId: string; parameters?: ModelParameter[]; requiresMaxMode?: boolean; requestedMaxMode?: boolean }>>();
+    for (const [id, entry] of this.entries) {
+      const routes: Record<string, { modelId: string; parameters?: ModelParameter[]; requiresMaxMode?: boolean; requestedMaxMode?: boolean }> = {};
+      const add = (effort: string, route: CursorRoute) => {
+        routes[effort] = {
+          modelId: route.modelId,
+          ...(route.modelParameters?.length ? { parameters: route.modelParameters } : {}),
+          ...(route.maxMode ? { requiresMaxMode: true, requestedMaxMode: true } : {}),
+        };
+      };
+      add("", entry.defaultRoute);
+      for (const [level, route] of Object.entries(entry.routes)) {
+        if (level === "off") add("none", route);
+        else add(level, route);
+      }
+      if (Object.keys(routes).length) lookup.set(id, routes);
+    }
+    return lookup;
+  }
 }

@@ -2,7 +2,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { createRustEngine, nativeVersion, type RustEngine, type RustStream } from "@cursor-harness-provider/native";
+import { createCursorNativeStream, destroyAllIdleBridges } from "@cursor-harness-provider/native";
 import { withDeadline } from "@cursor-harness-provider/native/lifecycle";
+import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import type { Api, Model, SimpleStreamOptions, TranscriptContext, AssistantMessageEventStream, RefreshModelsContext } from "@earendil-works/pi-ai";
 import type { ProviderModelConfig } from "@earendil-works/pi-coding-agent";
 import { CursorAuth, type ResolveAuth } from "./auth/index.js";
@@ -331,11 +333,84 @@ export class PiRustRuntime {
     const engine = this.engine; this.engine = undefined;
     try { engine?.shutdown(); } finally { this.auth.clear(); this.catalogs.clear(); this.pins.clear(); this.scopes.clear(); this.activeAccount = undefined; this.activeEndpoint = undefined; }
   }
-  readonly streamSimple = (model: Model<Api>, context: TranscriptContext, options: SimpleStreamOptions = {}): AssistantMessageEventStream => this.stream(model, context, options);
+  readonly streamSimple = (model: Model<Api>, context: TranscriptContext, options: SimpleStreamOptions = {}): AssistantMessageEventStream => {
+    // Default is stateless mode: route through cursor-protocol directly (no RustEngine
+    // bridge) so tool-call continuations reuse the same upstream bridge via the stable
+    // sessionId that Pi's agent loop passes in options.sessionId. Chat mode and compat
+    // fall back to the Rust path.
+    const env = this.environment(options.env);
+    const forceStateless = env.PI_CURSOR_STATELESS === "1" || env.PI_CURSOR_STATELESS === "true";
+    const forceChat = !forceStateless && (env.PI_CURSOR_CHAT === "1" || env.PI_CURSOR_CHAT === "true");
+    const chat = forceChat && !!this.session && typeof options.sessionId === "string" && options.sessionId.trim() && options.cacheRetention !== "none";
+    if (!chat) return this.directStream(model, context, options);
+    return this.stream(model, context, options);
+  };
   /** Stable compat IDs continue tools only within this owner lifecycle. No ID means one-shot, with no tool continuation. */
   streamCompat(model: Model<Api>, context: TranscriptContext, options: SimpleStreamOptions, owner: string,
     resolveAuth: (signal: AbortSignal) => Promise<CompatAccess>): AssistantMessageEventStream {
     return this.stream(model, context, options, { owner, resolveAuth });
+  }
+  /**
+   * Direct cursor-protocol streamSimple for stateless mode (default). Bypasses the
+   * RustEngine/RustStream/PiEventWriter bridge and hands Pi the AssistantMessageEventStream
+   * that cursor-protocol produces, so tool-call continuations reuse the same bridge
+   * via the stable sessionId that Pi's agent loop passes in options.sessionId.
+   * Chat mode (PI_CURSOR_CHAT=1) and compat fall back to the Rust path below.
+   */
+  private directStream(model: Model<Api>, context: TranscriptContext, options: SimpleStreamOptions,
+    compat?: { owner: string; resolveAuth: (signal: AbortSignal) => Promise<CompatAccess> }): AssistantMessageEventStream {
+    const env0 = this.environment(options.env);
+    const authTimeout = boundedTimeout(env0, "PI_CURSOR_AUTH_TIMEOUT_MS", 25000, 30000);
+    // Resolve the catalog's raw routing map up front (synchronously) so cursor-protocol's
+    // applyNativeCursorRouting can set body.cursor_model_id. The catalog is populated by
+    // refreshModels (which Pi runs at startup from the stored catalog), so this is usually
+    // available; if not, cursor-protocol falls back to model+effort concatenation.
+    const agentUrl0 = endpoint(env0.PI_CURSOR_AGENT_URL ?? env0.CURSOR_AGENT_URL ?? model.baseUrl ?? AGENT_URL);
+    // this.activeAccount is already the catalog key (JSON.stringify([account, url]));
+    // this.activeEndpoint is the url it was set for. Only use it if the endpoint matches.
+    const catalog0 = (this.activeAccount && this.activeEndpoint === agentUrl0)
+      ? this.catalogs.get(this.activeAccount) : undefined;
+    const rawRoutingByModelId = catalog0?.rawRoutingByModelId() ?? new Map();
+
+    const streamFn = createCursorNativeStream({
+      getAccessToken: async (_opts?: { forceRefresh?: boolean }) => {
+        const signal = options.signal ?? new AbortController().signal;
+        signal.throwIfAborted?.();
+        const env = this.environment(options.env);
+        const access = compat ? await withDeadline(authSignal => compat.resolveAuth(authSignal), { signal, timeoutMs: authTimeout,
+          code: "CURSOR_AUTH_TIMEOUT", message: "Cursor canonical authentication timed out" }) : undefined;
+        signal.throwIfAborted();
+        const binding = await this.auth.bind(access?.apiKey, env, signal,
+          compat ? async refreshSignal => (await withDeadline(authSignal => compat.resolveAuth(authSignal), { signal: refreshSignal,
+            timeoutMs: authTimeout, code: "CURSOR_AUTH_TIMEOUT", message: "Cursor canonical authentication timed out" })).apiKey : this.deps.resolveAuth);
+        signal.throwIfAborted();
+        // Populate the catalog so future calls have the routing map.
+        this.catalog(binding.account, agentUrl0);
+        if (_opts?.forceRefresh) {
+          const refreshed = await binding.refresh(signal);
+          signal.throwIfAborted();
+          return refreshed;
+        }
+        return binding.accessToken;
+      },
+      getRawModelRoutingByModelId: () => rawRoutingByModelId,
+    });
+    // Return cursor-protocol's stream directly — Pi's agent loop iterates it natively,
+    // the same way minjie's direct registration works. No PiEventWriter translation,
+    // so the duplicate-block problem cannot occur and tool-call continuations reuse
+    // the same upstream bridge via the stable sessionId in options.sessionId.
+    const piStream = streamFn(model, context, {
+      ...options,
+      ...(options.toolChoice === undefined ? {} : { toolChoice: options.toolChoice as "auto" | "none" | "required" }),
+    });
+    // cursor-protocol parks the HTTP/2 bridge in an idle pool after the stream done
+    // event for reuse by the next turn. The idle timer is unref'd, but the underlying
+    // HTTP/2 session keeps the event loop alive in some Node versions, so the Pi
+    // process never exits. Clean up idle bridges once the stream has finalized.
+    void piStream.result().finally(() => {
+      try { destroyAllIdleBridges(); } catch { /* best effort during teardown */ }
+    });
+    return piStream;
   }
   private stream(model: Model<Api>, context: TranscriptContext, options: SimpleStreamOptions,
     compat?: { owner: string; resolveAuth: (signal: AbortSignal) => Promise<CompatAccess> }): AssistantMessageEventStream {
