@@ -63,11 +63,21 @@ class JsStream implements RustStream {
       sawToolCall = true;
       const id = exec.toolCallId || randomUUID();
       const name = exec.toolName || "";
-      const args = exec.args ? JSON.stringify(exec.args) : "{}";
+      const args = exec.decodedArgs || "{}";
       this.push({ type: "tool-input-start", id, toolName: name });
       this.push({ type: "tool-input-delta", id, delta: args });
       this.push({ type: "tool-input-end", id });
       this.push({ type: "tool-call", toolCallId: id, toolName: name, input: args, providerExecuted: false });
+      // Cursor waits for tool results after toolUse; it won't send turnEnded.
+      // Push finish immediately so Pi can break, execute tools, and send a new request.
+      if (!finished) {
+        finished = true;
+        if (textStarted && !textEnded) { textEnded = true; this.push({ type: "text-end", id: "t" }); }
+        if (thinkingStarted && !thinkingEnded) { thinkingEnded = true; this.push({ type: "reasoning-end", id: "r" }); }
+        this.push({ type: "finish", finishReason: { unified: "tool-calls", raw: "toolUse" },
+          usage: { inputTokens: {}, outputTokens: {} }, providerMetadata: { cursorNative: { runtime: "js", nativeVersion: "js-0.3.0" } } });
+        this.finish();
+      }
     };
     const state: any = { turnEndedUsage: null, runUsage: null };
 

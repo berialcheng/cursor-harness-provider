@@ -31,7 +31,7 @@ const CURSOR_API_URL = "https://api2.cursor.sh";
 const MAX_ERROR_BODY_BYTES = 1024 * 1024;
 /** Grace window given to a stream to finish flushing trailing data after `end()` before the
  *  session is forced closed — mirrors h2-bridge.mjs's shutdown delay. */
-const END_GRACE_MS = 100;
+const END_GRACE_MS = 0;
 /** HTTP/2 PING interval: keeps intermediary/load-balancer sessions alive during long pure-thinking
  *  stretches where no DATA frames flow. Cursor may otherwise GOAWAY the stream mid-turn. */
 const PING_INTERVAL_MS = 20_000;
