@@ -413,6 +413,7 @@ export function createBridgeHandleForSession(
     }
     // Give the stream a short grace window to flush any trailing response bytes (mirrors
     // h2-bridge.mjs's own shutdown delay) before forcing the whole session closed.
+    if (END_GRACE_MS <= 0) { destroySession(); finalizeExit(0); return; }
     endGraceTimer = setTimeout(() => {
       destroySession();
       finalizeExit(0);

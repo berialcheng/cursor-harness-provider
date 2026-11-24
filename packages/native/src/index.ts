@@ -27,7 +27,7 @@ let bindingPath: string | undefined;
 const engines = new Set<WeakRef<RustEngine>>();
 
 /** Whether to use the pure-JS engine (default) or the Rust native binding. */
-const useJsEngine = process.env.CURSOR_NATIVE_USE_JS === "1";
+const useJsEngine = process.env.CURSOR_NATIVE_USE_RUST !== "1";
 
 export function nativePlatform(): string {
   if (process.platform !== "linux") return process.platform + "-" + process.arch;

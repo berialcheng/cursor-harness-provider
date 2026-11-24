@@ -68,16 +68,9 @@ class JsStream implements RustStream {
       this.push({ type: "tool-input-delta", id, delta: args });
       this.push({ type: "tool-input-end", id });
       this.push({ type: "tool-call", toolCallId: id, toolName: name, input: args, providerExecuted: false });
-      // Cursor waits for tool results after toolUse; it won't send turnEnded.
-      // Push finish immediately so Pi can break, execute tools, and send a new request.
-      if (!finished) {
-        finished = true;
-        if (textStarted && !textEnded) { textEnded = true; this.push({ type: "text-end", id: "t" }); }
-        if (thinkingStarted && !thinkingEnded) { thinkingEnded = true; this.push({ type: "reasoning-end", id: "r" }); }
-        this.push({ type: "finish", finishReason: { unified: "tool-calls", raw: "toolUse" },
-          usage: { inputTokens: {}, outputTokens: {} }, providerMetadata: { cursorNative: { runtime: "js", nativeVersion: "js-0.3.0" } } });
-        this.finish();
-      }
+      // Don't push finish here: Cursor sends turnEnded after toolUse.
+      // The onMessage callback will detect turnEnded and push finish + bridge.end().
+      // This keeps the bridge alive for Cursor to send turnEnded.
     };
     const state: any = { turnEndedUsage: null, runUsage: null };
 
@@ -206,7 +199,22 @@ export class JsEngine implements RustEngine {
       type: "function", function: { name: String(t.name || ""), description: String(t.description || ""), parameters: t.parameters || t.inputSchema || { type: "object" } },
     }));
     const mcpTools = openaiTools.length ? buildMcpToolDefinitions(openaiTools as any) : [];
-    const requestTurns = parsed.inFlightTurn ? [...parsed.turns, parsed.inFlightTurn] : parsed.turns;
+    // Build requestTurns: if there's an inFlightTurn, add tool results back to it
+    // (stripInFlightResults removes them, but stateless mode needs them in the prompt).
+    let requestTurns = parsed.turns;
+    if (parsed.inFlightTurn) {
+      const turnWithResults = {
+        ...parsed.inFlightTurn,
+        steps: parsed.inFlightTurn.steps.map(step => {
+          if (step.kind === "toolCall") {
+            const result = parsed.toolResults.find(r => r.toolCallId === step.toolCallId);
+            if (result) return { ...step, result: { content: result.content, images: result.images ?? [], isError: result.isError ?? false } };
+          }
+          return step;
+        }),
+      };
+      requestTurns = [...parsed.turns, turnWithResults];
+    }
     const payload = buildCursorRequest({
       modelId, systemPrompt: parsed.systemPrompt, userText: parsed.userText, turns: requestTurns,
       conversationId: input.scope.slice(0, 36) || randomUUID(), maxMode: !!input.maxMode,
