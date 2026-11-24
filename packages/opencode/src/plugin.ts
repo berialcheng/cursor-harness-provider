@@ -24,7 +24,7 @@ export function catalogModel(model: CursorModel): Model.Info {
     modelID: (model.requestedModelId ?? model.id) as Model.ID,
     providerID,
     name: model.name,
-    capabilities: { tools: true, input: model.supportsImages ? ["text", "image"] : ["text"], output: ["text"], temperature: false },
+    capabilities: { tools: true, input: model.supportsImages !== false ? ["text", "image"] : ["text"], output: ["text"], temperature: false },
     limit: { context: model.contextWindow, output: model.maxTokens },
     variants: [], status: "active", enabled: true, time: { released: 0 }, cost: [],
   };

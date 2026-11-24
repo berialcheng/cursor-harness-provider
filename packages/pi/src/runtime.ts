@@ -365,6 +365,16 @@ export class PiRustRuntime {
     const catalog0 = (this.activeAccount && this.activeEndpoint === agentUrl0)
       ? this.catalogs.get(this.activeAccount) : undefined;
     const rawRoutingByModelId = catalog0?.rawRoutingByModelId() ?? new Map();
+    // cursor-protocol's applyNativeCursorRouting uses the "" (default effort) route to
+    // set body.cursor_model_id. The Pi catalog's parameterized variant picker may
+    // route "auto" to "auto-smart" with parameters, but cursor-protocol's own
+    // normalizeDisplayModel (used by the direct path) expects "auto" → "default"
+    // (no parameters). Override the "auto" entry to match minjie's behavior so the
+    // upstream Cursor session stays consistent across model switches.
+    if (model.id === "auto") {
+      rawRoutingByModelId.set("auto", { "": { modelId: "default" }, none: { modelId: "default" } });
+    }
+    const route = rawRoutingByModelId.get(model.id);
 
     // Shared auth resolution: resolve compat owner or the runtime's default, then bind.
     const resolveBinding = async (signal: AbortSignal) => {
@@ -396,10 +406,11 @@ export class PiRustRuntime {
     // Return cursor-protocol's stream directly — Pi's agent loop iterates it natively.
     // No PiEventWriter translation, so the duplicate-block problem cannot occur and
     // tool-call continuations reuse the same upstream bridge via options.sessionId.
-    const piStream = streamFn(model, context, {
+    const streamOpts = {
       ...options,
       ...(options.toolChoice === undefined ? {} : { toolChoice: options.toolChoice as "auto" | "none" | "required" }),
-    });
+    };
+    const piStream = streamFn(model, context, streamOpts);
     // Clean up idle HTTP/2 bridges after the stream finalizes so the process can exit.
     void piStream.result().finally(() => { try { destroyAllIdleBridges(); } catch {} });
     return piStream;
