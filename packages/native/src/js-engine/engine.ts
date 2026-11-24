@@ -1,18 +1,18 @@
 // JS Engine: pure JS implementation of RustEngine interface.
-// Uses minjie's h2-session + request-build + server-messages directly,
+// Uses cursor-protocol h2-session + request-build + server-messages directly,
 // bypassing native-core.ts (which depends on createAssistantMessageEventStream,
 // unavailable through Pi's jiti alias).
 
 import { randomUUID } from "node:crypto";
 import type { RustEngine, RustStream } from "../index.js";
-import { createInProcessBridge, type BridgeHandle } from "../minjie/client/h2-session.js";
-import { createConnectFrameParser, frameConnectMessage, type SpawnBridgeOptions } from "../minjie/client/bridge.js";
-import { makeHeartbeatBytes } from "../minjie/stream/bridge-session.js";
-import { buildCursorRequest, buildMcpToolDefinitions, type CursorRequestPayload } from "../minjie/stream/request-build.js";
-import { processServerMessage } from "../minjie/stream/server-messages.js";
-import { parseMessages } from "../minjie/stream/message-parsing.js";
+import { createInProcessBridge, type BridgeHandle } from "../cursor-protocol/client/h2-session.js";
+import { createConnectFrameParser, frameConnectMessage, type SpawnBridgeOptions } from "../cursor-protocol/client/bridge.js";
+import { makeHeartbeatBytes } from "../cursor-protocol/stream/bridge-session.js";
+import { buildCursorRequest, buildMcpToolDefinitions, type CursorRequestPayload } from "../cursor-protocol/stream/request-build.js";
+import { processServerMessage } from "../cursor-protocol/stream/server-messages.js";
+import { parseMessages } from "../cursor-protocol/stream/message-parsing.js";
 import { fromBinary } from "@bufbuild/protobuf";
-import { AgentServerMessageSchema } from "../minjie/proto/agent_pb.js";
+import { AgentServerMessageSchema } from "../cursor-protocol/proto/agent_pb.js";
 
 const AGENT = "https://agentn.us.api5.cursor.sh";
 
