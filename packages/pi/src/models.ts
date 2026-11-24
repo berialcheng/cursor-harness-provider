@@ -12,7 +12,7 @@ interface Entry { model: Model<Api>; routes: Partial<Record<ModelThinkingLevel, 
 interface Variant { parameters: ModelParameter[]; isMaxMode: boolean; isDefaultMaxConfig?: boolean; isDefaultNonMaxConfig?: boolean; displayName?: string }
 interface Metadata { name: string; clientDisplayName?: string; serverModelName?: string; supportsMaxMode?: boolean; supportsNonMaxMode?: boolean;
   supportsImages?: boolean; contextTokenLimit?: number; contextTokenLimitForMaxMode?: number; variants: Variant[] }
-interface Row { id: string; name: string; reasoning: boolean; contextWindow: number; maxTokens: number; supportsImages: boolean; metadataOnly?: boolean; parameterized?: Metadata }
+interface Row { id: string; name: string; reasoning: boolean; contextWindow: number; maxTokens: number; supportsImages: boolean; metadataOnly?: boolean; parameterized?: Metadata; requestedModelId?: string; parameters?: ModelParameter[]; requestedMaxMode?: boolean; requiresMaxMode?: boolean }
 interface Snapshot { schema: 1; account: string; endpoint: string; rows: Row[] }
 const label = (value: unknown): value is string => typeof value === "string" && !!value.trim() && value.length <= 256 && !/[\x00-\x1f\x7f]/.test(value);
 function positive(value: unknown, fallback: number): number { return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : fallback; }
@@ -53,7 +53,11 @@ function rows(value: unknown): Row[] {
       // GetUsableModels alone does not attest images. Require the enriched
       // AvailableModels metadata, even if an old/untrusted direct row says true.
       supportsImages: parameterized?.supportsImages === true,
-      ...(item.metadataOnly === true ? { metadataOnly: true } : {}), ...(parameterized ? { parameterized } : {}) }];
+      ...(item.metadataOnly === true ? { metadataOnly: true } : {}), ...(parameterized ? { parameterized } : {}),
+      ...(label(item.requestedModelId) ? { requestedModelId: item.requestedModelId } : {}),
+      ...(Array.isArray(item.parameters) ? { parameters: item.parameters as ModelParameter[] } : {}),
+      ...(item.requestedMaxMode === true ? { requestedMaxMode: true } : {}),
+      ...(item.requiresMaxMode === true ? { requiresMaxMode: true } : {}) }];
   });
 }
 function model(row: Row, id = row.id, name = row.name): Model<Api> {
@@ -124,7 +128,14 @@ export class CursorCatalog {
       const id = row.id === "default" ? "auto" : row.id;
       if (row.metadataOnly && (!row.parameterized || reserved.has(id))) continue;
       const parsed = parseEffort(id);
-      const route: CursorRoute = { modelId: row.id, supportsImages: row.supportsImages,
+      // Use requestedModelId + parameters from the catalog row (set by
+      // augmentCursorModels) instead of the display id, so cursor server
+      // receives the actual model identity (e.g. "glm-5p3" + reasoning=high,
+      // not the composite "glm-5p3-max-high" which it doesn't recognize).
+      const routeModelId = row.requestedModelId ?? row.id;
+      const route: CursorRoute = { modelId: routeModelId, supportsImages: row.supportsImages,
+        ...(row.parameters?.length ? { modelParameters: row.parameters } : {}),
+        ...(row.requestedMaxMode || row.requiresMaxMode ? { maxMode: true } : {}),
         ...(parsed.level ? { effort: parsed.level === "off" ? "none" : parsed.level } : {}) };
       entries.set(id, { model: model(row, id), defaultRoute: route, routes: { [parsed.level ?? (row.reasoning ? "medium" : "off")]: route }, group: id });
     }

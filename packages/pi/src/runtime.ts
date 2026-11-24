@@ -4,6 +4,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import { createRustEngine, nativeVersion, type RustEngine, type RustStream } from "@cursor-harness-provider/native";
 import { createCursorNativeStream, destroyAllIdleBridges } from "@cursor-harness-provider/native";
 import { withDeadline } from "@cursor-harness-provider/native/lifecycle";
+import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import type { Api, Model, SimpleStreamOptions, TranscriptContext, AssistantMessageEventStream, RefreshModelsContext } from "@earendil-works/pi-ai";
 import type { ProviderModelConfig } from "@earendil-works/pi-coding-agent";
 import { CursorAuth, type ResolveAuth } from "./auth/index.js";
@@ -373,7 +374,6 @@ export class PiRustRuntime {
     if (model.id === "auto") {
       rawRoutingByModelId.set("auto", { "": { modelId: "default" }, none: { modelId: "default" } });
     }
-    const route = rawRoutingByModelId.get(model.id);
 
     // Shared auth resolution: resolve compat owner or the runtime's default, then bind.
     const resolveBinding = async (signal: AbortSignal) => {
@@ -388,31 +388,72 @@ export class PiRustRuntime {
       return binding;
     };
 
-    const streamFn = createCursorNativeStream({
-      getAccessToken: async (_opts?: { forceRefresh?: boolean }) => {
+    // Lazy stream: resolve auth + routing in an async IIFE, then pipe events.
+    // This lets us fetch requestedModelId from engine.listModels (async) before
+    // cursor-protocol's getRawModelRoutingByModelId callback is invoked, which is
+    // called synchronously inside streamFn before getAccessToken resolves.
+    const outStream = createAssistantMessageEventStream();
+    void (async () => {
+      try {
         const signal = options.signal ?? new AbortController().signal;
         signal.throwIfAborted?.();
         const binding = await resolveBinding(signal);
-        if (_opts?.forceRefresh) {
-          const refreshed = await binding.refresh(signal);
-          signal.throwIfAborted();
-          return refreshed;
+
+        // If the catalog's routing for this model points back to itself (modelId
+        // == display id), the stored snapshot lacked requestedModelId. Rebuild
+        // from a fresh engine.listModels so parameterized models get the correct
+        // cursor_model_id (e.g. "glm-5p3" + params, not "glm-5p3-max-high").
+        if (model.id !== "auto") {
+          const existing = rawRoutingByModelId.get(model.id)?.[""];
+          if (!existing || existing.modelId === model.id) {
+            try {
+              const rawJson = await this.getEngine().listModels(binding.accessToken, agentUrl0);
+              for (const m of JSON.parse(rawJson) as Array<Record<string, unknown>>) {
+                const mid = m.id as string;
+                const reqId = m.requestedModelId as string | undefined;
+                if (reqId && reqId !== mid) {
+                  const params = Array.isArray(m.parameters) ? m.parameters as Array<{ id: string; value: string }> : undefined;
+                  const maxMode = m.requestedMaxMode === true || m.requiresMaxMode === true;
+                  rawRoutingByModelId.set(mid, { "": { modelId: reqId, ...(params?.length ? { parameters: params } : {}), ...(maxMode ? { requiresMaxMode: true, requestedMaxMode: true } : {}) } });
+                }
+              }
+            } catch { /* best effort; let cursor-protocol fall back */ }
+          }
         }
-        return binding.accessToken;
-      },
-      getRawModelRoutingByModelId: () => rawRoutingByModelId,
-    });
-    // Return cursor-protocol's stream directly — Pi's agent loop iterates it natively.
-    // No PiEventWriter translation, so the duplicate-block problem cannot occur and
-    // tool-call continuations reuse the same upstream bridge via options.sessionId.
-    const streamOpts = {
-      ...options,
-      ...(options.toolChoice === undefined ? {} : { toolChoice: options.toolChoice as "auto" | "none" | "required" }),
-    };
-    const piStream = streamFn(model, context, streamOpts);
-    // Clean up idle HTTP/2 bridges after the stream finalizes so the process can exit.
-    void piStream.result().finally(() => { try { destroyAllIdleBridges(); } catch {} });
-    return piStream;
+
+        const streamFn = createCursorNativeStream({
+          getAccessToken: async (_opts?: { forceRefresh?: boolean }) => {
+            if (_opts?.forceRefresh) {
+              const refreshed = await binding.refresh(signal);
+              signal.throwIfAborted();
+              return refreshed;
+            }
+            return binding.accessToken;
+          },
+          getRawModelRoutingByModelId: () => rawRoutingByModelId,
+        });
+        const piStream = streamFn(model, context, {
+          ...options,
+          ...(options.toolChoice === undefined ? {} : { toolChoice: options.toolChoice as "auto" | "none" | "required" }),
+        });
+        for await (const ev of piStream) {
+          if (signal.aborted) break;
+          outStream.push(ev as never);
+        }
+        outStream.end();
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        const partial = { role: "assistant" as const, content: [] as never[], api: model.api, provider: model.provider,
+          model: model.id, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+          stopReason: signal?.aborted ? "aborted" as const : "error" as const, errorMessage: message, timestamp: Date.now() } as never;
+        outStream.push({ type: "error" as never, reason: signal?.aborted ? "aborted" : "error", error: partial } as never);
+        outStream.end(partial);
+      } finally {
+        try { destroyAllIdleBridges(); } catch {}
+      }
+    })();
+    return outStream;
   }
   private stream(model: Model<Api>, context: TranscriptContext, options: SimpleStreamOptions,
     compat?: { owner: string; resolveAuth: (signal: AbortSignal) => Promise<CompatAccess> }): AssistantMessageEventStream {
