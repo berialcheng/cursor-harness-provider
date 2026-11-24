@@ -1,7 +1,6 @@
 // JS Engine: wraps cursor-protocol's createCursorNativeStream.
 // Implements RustEngine interface by bridging AssistantMessageEventStream → nextEvent().
 
-import { randomUUID } from "node:crypto";
 import type { RustEngine, RustStream } from "../index.js";
 import { createCursorNativeStream } from "../cursor-protocol/stream/native-core.js";
 import { destroyAllIdleBridges, activeBridges } from "../cursor-protocol/stream/bridge-session.js";
@@ -24,6 +23,14 @@ function toPiContext(input: StartInput): { messages: any[]; systemPrompt: string
   let systemPrompt = "";
   const tools = (input.tools ?? []) as Array<Record<string, unknown>>;
 
+  const mapUserContent = (content: unknown) =>
+    Array.isArray(content)
+      ? (content as Array<Record<string, unknown>>).map(p =>
+          p.type === "text" ? { type: "text", text: p.text }
+          : p.type === "file" ? { type: "image", data: p.data, mimeType: p.mediaType || p.mimeType }
+          : { type: "text", text: JSON.stringify(p) })
+      : [{ type: "text", text: String(content ?? "") }];
+
   for (const msg of input.prompt as Array<Record<string, unknown>>) {
     if (msg.role === "system") {
       const content = typeof msg.content === "string" ? msg.content : "";
@@ -31,14 +38,7 @@ function toPiContext(input: StartInput): { messages: any[]; systemPrompt: string
       continue;
     }
     if (msg.role === "user") {
-      const content = Array.isArray(msg.content)
-        ? (msg.content as Array<Record<string, unknown>>).map(p => {
-            if (p.type === "text") return { type: "text", text: p.text };
-            if (p.type === "file") return { type: "image", data: p.data, mimeType: p.mediaType || p.mimeType };
-            return { type: "text", text: JSON.stringify(p) };
-          })
-        : [{ type: "text", text: String(msg.content ?? "") }];
-      messages.push({ role: "user", content, timestamp: Date.now() });
+      messages.push({ role: "user", content: mapUserContent(msg.content), timestamp: Date.now() });
       continue;
     }
     if (msg.role === "assistant") {
@@ -53,39 +53,48 @@ function toPiContext(input: StartInput): { messages: any[]; systemPrompt: string
         }
         return null;
       }).filter(Boolean);
-      messages.push({
-        role: "assistant", content,
-        api: "cursor-native", provider: "cursor", model: input.modelId,
-        timestamp: Date.now(),
-      });
+      messages.push({ role: "assistant", content, api: "cursor-native", provider: "cursor", model: input.modelId, timestamp: Date.now() });
       continue;
     }
     if (msg.role === "tool") {
       const parts = Array.isArray(msg.content) ? msg.content : [];
       for (const p of parts as Array<Record<string, unknown>>) {
-        if (p.type === "tool-result" || p.type === "toolResult") {
-          const output = p.output;
-          let text = "";
-          if (typeof output === "string") text = output;
-          else if (output && typeof output === "object" && "value" in output) text = String(output.value);
-          else if (output && typeof output === "object" && "type" in output && output.type === "text") text = String(output.value);
-          messages.push({
-            role: "toolResult",
-            toolCallId: String(p.toolCallId || ""),
-            toolName: String(p.toolName || ""),
-            content: [{ type: "text", text }],
-            isError: p.isError === true,
-            timestamp: Date.now(),
-          });
-        }
+        if (p.type !== "tool-result" && p.type !== "toolResult") continue;
+        const output = p.output;
+        const text = typeof output === "string" ? output
+          : output && typeof output === "object" && "value" in output ? String(output.value)
+          : "";
+        messages.push({ role: "toolResult", toolCallId: String(p.toolCallId || ""), toolName: String(p.toolName || ""),
+          content: [{ type: "text", text }], isError: p.isError === true, timestamp: Date.now() });
       }
-      continue;
     }
   }
   return { messages, systemPrompt, tools };
 }
 
 function resolveModelId(id: string): string { return id === "auto" ? "default" : id; }
+
+/** Destroy all HTTP/2 bridges (active + idle) so the host process can exit. */
+function destroyAllBridges(): void {
+  try {
+    for (const [, active] of activeBridges) { try { active.bridge.end(); } catch {} }
+    activeBridges.clear();
+    destroyAllIdleBridges();
+  } catch { /* best effort during teardown */ }
+}
+
+// Pi event types (underscore) → RustStream event types (hyphen).
+// cursor-protocol may emit multiple text/thinking blocks per response; each block
+// gets a unique id derived from contentIndex so Pi's PiEventWriter.open() doesn't
+// throw "Duplicate native content block ID".
+const EVENT_MAP: Record<string, (ev: Record<string, unknown>, id: string) => Record<string, unknown> | null> = {
+  text_start: (_ev, id) => ({ type: "text-start", id }),
+  text_delta: (ev, id) => ({ type: "text-delta", id, delta: ev.delta || "" }),
+  text_end: (_ev, id) => ({ type: "text-end", id }),
+  thinking_start: (_ev, id) => ({ type: "reasoning-start", id }),
+  thinking_delta: (ev, id) => ({ type: "reasoning-delta", id, delta: ev.delta || "" }),
+  thinking_end: (_ev, id) => ({ type: "reasoning-end", id }),
+};
 
 // JsStream: wraps Pi's AssistantMessageEventStream as RustStream
 class JsStream implements RustStream {
@@ -110,66 +119,48 @@ class JsStream implements RustStream {
         if (done) break;
         if (!value) continue;
 
-        // Pi events use underscores: text_start, text_delta, etc.
-        // RustStream expects hyphens: text-start, text-delta, etc.
         const ev = value as Record<string, unknown>;
         const type = ev.type as string;
-
-        let rustEvent: Record<string, unknown> | null = null;
-
-        // Pi events use underscores: text_start, text_delta, etc.
-        // RustStream expects hyphens: text-start, text-delta, etc.
-        // cursor-protocol may emit multiple text/thinking blocks (e.g. text → thinking → text).
-        // Pi's PiEventWriter.open() dedupes by kind+id, so each block needs a unique id.
         const idx = ev.contentIndex as number | undefined;
-        const tId = idx === undefined ? "t" : "t" + idx;
-        const rId = idx === undefined ? "r" : "r" + idx;
+        const id = idx === undefined ? "t" : "t" + idx;
+        const rid = idx === undefined ? "r" : "r" + idx;
 
-        if (type === "text_start") {
-          rustEvent = { type: "text-start", id: tId };
-        } else if (type === "text_delta") {
-          rustEvent = { type: "text-delta", id: tId, delta: ev.delta || "" };
-        } else if (type === "text_end") {
-          rustEvent = { type: "text-end", id: tId };
-        } else if (type === "thinking_start") {
-          rustEvent = { type: "reasoning-start", id: rId };
-        } else if (type === "thinking_delta") {
-          rustEvent = { type: "reasoning-delta", id: rId, delta: ev.delta || "" };
-        } else if (type === "thinking_end") {
-          rustEvent = { type: "reasoning-end", id: rId };
-        } else if (type === "toolcall_start") {
-          // Tool call started: don't emit yet, wait for toolcall_end
-        } else if (type === "toolcall_delta") {
-          // Accumulate tool input
-        } else if (type === "toolcall_end") {
+        // Simple text/thinking events use the lookup table.
+        const mapper = EVENT_MAP[type];
+        if (mapper) { this.push(JSON.stringify(mapper(ev, type.startsWith("thinking") ? rid : id))); continue; }
+
+        // Tool calls: emit input-start/delta/end + tool-call as a group.
+        if (type === "toolcall_end") {
           const tc = (ev as any).toolCall || (ev as any).partial?.content?.findLast?.((c: any) => c.type === "toolCall");
           if (tc) {
-            const id = String(tc.id || "");
+            const tcId = String(tc.id || "");
             const name = String(tc.name || "");
             const args = JSON.stringify(tc.arguments || {});
-            rustEvent = { type: "tool-input-start", id, toolName: name };
-            this.push(JSON.stringify(rustEvent));
-            rustEvent = { type: "tool-input-delta", id, delta: args };
-            this.push(JSON.stringify(rustEvent));
-            rustEvent = { type: "tool-input-end", id };
-            this.push(JSON.stringify(rustEvent));
-            rustEvent = { type: "tool-call", toolCallId: id, toolName: name, input: args, providerExecuted: false };
+            this.push(JSON.stringify({ type: "tool-input-start", id: tcId, toolName: name }));
+            this.push(JSON.stringify({ type: "tool-input-delta", id: tcId, delta: args }));
+            this.push(JSON.stringify({ type: "tool-input-end", id: tcId }));
+            this.push(JSON.stringify({ type: "tool-call", toolCallId: tcId, toolName: name, input: args, providerExecuted: false }));
           }
-        } else if (type === "done") {
-          const reason = (ev as any).reason;
-          const isTool = reason === "toolUse";
-          rustEvent = {
+          continue;
+        }
+
+        // Terminal events.
+        if (type === "done") {
+          const isTool = (ev as any).reason === "toolUse";
+          this.push(JSON.stringify({
             type: "finish",
             finishReason: { unified: isTool ? "tool-calls" : "stop", raw: isTool ? "toolUse" : "stop" },
             usage: { inputTokens: {}, outputTokens: {} },
             providerMetadata: { cursorNative: { runtime: "js", nativeVersion: "js-0.3.0" } },
-          };
-        } else if (type === "error") {
-          const err = (ev as any).error;
-          rustEvent = { type: "error", error: String(err?.errorMessage || err?.message || "unknown error") };
+          }));
+          continue;
         }
-
-        if (rustEvent) this.push(JSON.stringify(rustEvent));
+        if (type === "error") {
+          const err = (ev as any).error;
+          this.push(JSON.stringify({ type: "error", error: String(err?.errorMessage || err?.message || "unknown error") }));
+          continue;
+        }
+        // toolcall_start / toolcall_delta / start: no RustStream equivalent, skip.
       }
     } catch (e) {
       this.push(JSON.stringify({ type: "error", error: String((e as Error).message) }));
@@ -187,22 +178,11 @@ class JsStream implements RustStream {
     if (this.done) return;
     this.done = true;
     if (this.resolve) { const r = this.resolve; this.resolve = null; r(null); }
-    // Clean up HTTP/2 bridges so the host process can exit. cursor-protocol
-    // parks the bridge in an idle pool after stream done for reuse by the next
-    // turn, but parkIdleBridge may run after the done event (on bridge stream
-    // close), so the bridge can still be in activeBridges when we get here.
-    // Use setImmediate to let parkIdleBridge register first, then destroy
-    // both active and idle bridges. The underlying HTTP/2 session would
-    // otherwise keep the event loop alive.
-    setImmediate(() => {
-      try {
-        for (const [, active] of activeBridges) {
-          try { active.bridge.end(); } catch { /* best effort */ }
-        }
-        activeBridges.clear();
-        destroyAllIdleBridges();
-      } catch { /* best effort during teardown */ }
-    });
+    // Clean up HTTP/2 bridges so the host process can exit. cursor-protocol parks
+    // the bridge in an idle pool after stream done; parkIdleBridge may run after
+    // the done event (on bridge stream close), so use setImmediate to let it
+    // register first, then destroy both active and idle bridges.
+    setImmediate(destroyAllBridges);
   }
 
   async nextEvent(): Promise<string | null | undefined> {
@@ -271,21 +251,8 @@ export class JsEngine implements RustEngine {
     return JSON.stringify(models);
   }
 
-  async remove(_scope: string): Promise<void> {
-    // Clean up bridges on scope removal (OpenCode calls this after tool turns).
-    try {
-      for (const [, active] of activeBridges) { try { active.bridge.end(); } catch {} }
-      activeBridges.clear();
-      destroyAllIdleBridges();
-    } catch { /* best effort during teardown */ }
-  }
-  shutdown(): void {
-    try {
-      for (const [, active] of activeBridges) { try { active.bridge.end(); } catch {} }
-      activeBridges.clear();
-      destroyAllIdleBridges();
-    } catch { /* best effort during teardown */ }
-  }
+  async remove(_scope: string): Promise<void> { destroyAllBridges(); }
+  shutdown(): void { destroyAllBridges(); }
   resourceStats(): string { return JSON.stringify({ actors: 0, bytes: 0 }); }
   async maintainCache(_scope: string, _apply?: boolean): Promise<string> { return JSON.stringify({}); }
   async getUsage(_accessToken: string): Promise<string> { return JSON.stringify({}); }
