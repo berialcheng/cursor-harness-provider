@@ -13,6 +13,8 @@ export type { CursorNativeStreamConfig } from "./cursor-protocol/stream/types.js
 // Re-export auth helpers so hosts (OpenCode) share the same cursor-protocol layer.
 export { createCursorAuthClient, getTokenExpiry, type CursorCredentials } from "./cursor-protocol/auth/oauth.js";
 export { redactSecrets } from "./cursor-protocol/utils/security.js";
+// Re-export model processing helpers so hosts can dedup effort variants.
+export { processModels, modelConfig as cursorModelConfig, type ProcessedModel } from "./cursor-protocol/models/processing.js";
 // Re-export fallback models so hosts can show a full catalog before the first
 // network discovery (which requires auth).
 export { FALLBACK_MODELS } from "./cursor-protocol/models/parameterized.js";

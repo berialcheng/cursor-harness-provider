@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { Plugin, Model, Provider, Integration, Credential } from "@opencode/plugin";
 import { createNativeModel, PROVIDER_ID, PACKAGE_ID, SESSION_HEADER, WORKSPACE_HEADER, REQUEST_KIND_HEADER, type NativeModelOptions } from "./model.js";
 import { createRustEngine } from "@cursor-harness-provider/native";
-import { createCursorAuthClient, type CursorCredentials, getTokenExpiry, FALLBACK_MODELS } from "@cursor-harness-provider/native";
+import { createCursorAuthClient, type CursorCredentials, getTokenExpiry, FALLBACK_MODELS, processModels, type ProcessedModel } from "@cursor-harness-provider/native";
 interface CursorModel { id: string; name: string; reasoning: boolean; contextWindow: number; maxTokens: number; requestedModelId?: string; parameters?: unknown[]; requiresMaxMode?: boolean; supportsImages?: boolean; metadataOnly?: boolean; }
 
 const providerID = PROVIDER_ID as Provider.ID;
@@ -13,12 +13,13 @@ function oauthCredential(value: CursorCredentials): Credential.OAuth {
   return { type: "oauth", methodID: oauthMethodID, ...value };
 }
 
-/** Metadata-only rows need explicit parameter/mode routing and are not basic OpenCode models. */
-export function directCatalogModels(models: CursorModel[]): CursorModel[] {
-  return models.filter(model => !model.metadataOnly && !model.parameters?.length && !model.requiresMaxMode);
+/** Dedup effort variants into one model with thinkingLevelMap, then filter to basic models. */
+export function directCatalogModels(models: CursorModel[]): ProcessedModel[] {
+  const processed = processModels(models as CursorModel[]);
+  return processed.filter(model => !model.metadataOnly && !model.parameters?.length && !model.requiresMaxMode);
 }
 
-export function catalogModel(model: CursorModel): Model.Info {
+export function catalogModel(model: ProcessedModel): Model.Info {
   return {
     id: model.id as Model.ID,
     modelID: (model.requestedModelId ?? model.id) as Model.ID,
@@ -42,16 +43,15 @@ const plugin: Plugin.Plugin = {
     const registrations: Array<{ dispose(): Promise<void> }> = [];
     const auth = createCursorAuthClient();
     const workspace = ctx.location.directory ?? process.cwd();
-    const autoInventory = (): CursorModel[] => {
-      // Use FALLBACK_MODELS (from cursor-protocol's bundled catalog.json) instead
-      // of a single "auto" entry, so users see the full model list before auth.
-      // When refreshCatalog succeeds (after /connect or CURSOR_ACCESS_TOKEN), the
-      // live catalog replaces this fallback.
+    const autoInventory = (): ProcessedModel[] => {
+      // Use FALLBACK_MODELS (from cursor-protocol's bundled catalog.json), then
+      // dedup effort variants so users see clean model IDs (e.g. cursor-grok-4.5
+      // instead of cursor-grok-4.5-high/low/medium as separate models).
       const fallback = directCatalogModels(FALLBACK_MODELS as CursorModel[]);
-      const auto: CursorModel = { id: "auto", name: "Auto (Cursor)", reasoning: false, contextWindow: 200000, maxTokens: 8192, supportsImages: true };
+      const auto: ProcessedModel = { id: "auto", name: "Auto (Cursor)", reasoning: false, contextWindow: 200000, maxTokens: 8192, supportsImages: true, supportsEffort: false } as ProcessedModel;
       return [auto, ...fallback.filter(m => m.id !== "auto")];
     };
-    let inventory = autoInventory();
+    let inventory: ProcessedModel[] = autoInventory();
     let inventoryIdentity: string | undefined;
     let generation = 0;
     let stopped = false;
