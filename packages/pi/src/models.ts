@@ -93,7 +93,10 @@ export class CursorCatalog {
   }
   isFor(account: string): boolean { return this.account === account; }
   ensureAccount(account: string): void { if (!this.isFor(account)) this.reset(account); }
-  definitions(endpoint = AGENT_URL): ProviderModelConfig[] { return [...this.entries.values()].map(({ model }) => ({ ...structuredClone(model), baseUrl: endpoint })); }
+  definitions(endpoint = AGENT_URL): ProviderModelConfig[] {
+    const all = [...this.entries.values()].map(({ model }) => ({ ...structuredClone(model), baseUrl: endpoint }));
+    return dedupDefinitions(all);
+  }
   size(): number { return this.entries.size; }
   /** Persist only public catalog metadata, via Pi's generation-checked models store, never auth storage. */
   persistedModels(endpoint: string): Model<Api>[] {
@@ -257,4 +260,34 @@ export class CursorCatalog {
     }
     return lookup;
   }
+}
+
+// Dedup effort variants in definitions output: collapse models with effort
+// suffixes (e.g. cursor-grok-4.5-high, -low, -medium) into a single base
+// model (cursor-grok-4.5) that keeps the thinkingLevelMap for :level switching.
+function dedupDefinitions(models: Model<Api>[]): Model<Api>[] {
+  const groups = new Map<string, Model<Api>[]>();
+  for (const m of models) {
+    const parsed = parseEffort(m.id);
+    const key = parsed.base;
+    let group = groups.get(key);
+    if (!group) { group = []; groups.set(key, group); }
+    group.push(m);
+  }
+  const result: Model<Api>[] = [];
+  for (const [, group] of groups) {
+    const parsed = group.map(m => ({ m, p: parseEffort(m.id) }));
+    // Dedup when multiple effort variants, OR a single variant with an effort
+    // suffix (e.g. glm-5.2-high → glm-5.2, since thinkingLevelMap handles effort).
+    const hasEffortSuffix = parsed.some(({ p }: any) => p.level !== undefined);
+    if (group.length === 1 && !hasEffortSuffix) { result.push(group[0]!); continue; }
+    // Pick representative: prefer medium, then default (no effort), then first
+    const rep = parsed.find(({ p }: any) => p.level === "medium")
+      ?? parsed.find(({ p }: any) => p.level === undefined)
+      ?? parsed[0]!;
+    // Rename to base (strip effort suffix) since thinkingLevelMap handles effort
+    rep.m.id = parseEffort(rep.m.id).base;
+    result.push(rep.m);
+  }
+  return result;
 }
