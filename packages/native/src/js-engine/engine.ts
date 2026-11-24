@@ -1,176 +1,62 @@
-// JS Engine: pure JS implementation of RustEngine interface.
-// Uses cursor-protocol h2-session + request-build + server-messages directly,
-// bypassing native-core.ts (which depends on createAssistantMessageEventStream,
-// unavailable through Pi's jiti alias).
+// JS Engine: wraps cursor-protocol's createCursorNativeStream.
+// Implements RustEngine interface by bridging AssistantMessageEventStream → nextEvent().
 
 import { randomUUID } from "node:crypto";
 import type { RustEngine, RustStream } from "../index.js";
-import { createInProcessBridge, type BridgeHandle } from "../cursor-protocol/client/h2-session.js";
-import { createConnectFrameParser, frameConnectMessage, type SpawnBridgeOptions } from "../cursor-protocol/client/bridge.js";
-import { makeHeartbeatBytes } from "../cursor-protocol/stream/bridge-session.js";
-import { buildCursorRequest, buildMcpToolDefinitions, type CursorRequestPayload } from "../cursor-protocol/stream/request-build.js";
-import { processServerMessage } from "../cursor-protocol/stream/server-messages.js";
-import { parseMessages } from "../cursor-protocol/stream/message-parsing.js";
-import { fromBinary } from "@bufbuild/protobuf";
-import { AgentServerMessageSchema } from "../cursor-protocol/proto/agent_pb.js";
+import { createCursorNativeStream } from "../cursor-protocol/stream/native-core.js";
 
 const AGENT = "https://agentn.us.api5.cursor.sh";
 
 interface StartInput {
   scope: string; modelId: string; modelParameters?: Array<{ id: string; value: string }>;
-  maxMode?: boolean; workspace: string; prompt: unknown[]; tools?: unknown[];
-  toolChoice?: string; reasoning?: string; stateless?: boolean; agentUrl?: string;
+  maxMode?: boolean; workspace: string; prompt: unknown[];
+  tools?: unknown[]; toolChoice?: string; reasoning?: string;
+  stateless?: boolean; agentUrl?: string;
 }
 
-interface Event { type: string; [key: string]: unknown; }
-
-class JsStream implements RustStream {
-  private events: string[] = [];
-  private done = false;
-  private resolve: ((v: string | null | undefined) => void) | null = null;
-  private bridge: BridgeHandle;
-  private blobStore: Map<string, Uint8Array>;
-  private mcpTools: any[];
-
-  constructor(bridge: BridgeHandle, payload: CursorRequestPayload) {
-    this.bridge = bridge;
-    this.blobStore = payload.blobStore as Map<string, Uint8Array>;
-    this.mcpTools = payload.mcpTools ?? [];
-    this.startReading(payload);
-  }
-
-  private startReading(payload: CursorRequestPayload) {
-    this.push({ type: "response-metadata", id: randomUUID(), modelId: "auto" });
-    let textStarted = false, textEnded = false;
-    let thinkingStarted = false, thinkingEnded = false;
-    let sawToolCall = false; let lastTextDelta = ""; let lastThinkingDelta = "";
-    let finished = false;
-
-    const onText = (text: string, isThinking: boolean) => {
-      if (isThinking) {
-        if (!thinkingStarted) { thinkingStarted = true; this.push({ type: "reasoning-start", id: "r" }); }
-        else if (text === lastThinkingDelta && text.length < 50) return; // dedup
-        lastThinkingDelta = text;
-        this.push({ type: "reasoning-delta", id: "r", delta: text });
-      } else {
-        if (!textStarted) { textStarted = true; this.push({ type: "text-start", id: "t" }); }
-        else if (text === lastTextDelta && text.length < 50) return; // dedup
-        lastTextDelta = text;
-        this.push({ type: "text-delta", id: "t", delta: text });
-      }
-    };
-    const onMcpExec = (exec: any) => {
-      sawToolCall = true;
-      const id = exec.toolCallId || randomUUID();
-      const name = exec.toolName || "";
-      const args = exec.decodedArgs || "{}";
-      this.push({ type: "tool-input-start", id, toolName: name });
-      this.push({ type: "tool-input-delta", id, delta: args });
-      this.push({ type: "tool-input-end", id });
-      this.push({ type: "tool-call", toolCallId: id, toolName: name, input: args, providerExecuted: false });
-      // Don't push finish here: Cursor sends turnEnded after toolUse.
-      // The onMessage callback will detect turnEnded and push finish + bridge.end().
-      // This keeps the bridge alive for Cursor to send turnEnded.
-    };
-    const state: any = { turnEndedUsage: null, runUsage: null };
-
-    const parser = createConnectFrameParser(
-      (bytes: Uint8Array) => {
-        try {
-          const msg = fromBinary(AgentServerMessageSchema, bytes as Buffer);
-          processServerMessage(msg, this.blobStore, this.mcpTools,
-            (data: Uint8Array) => this.bridge.write(data), state, onText, onMcpExec,
-            undefined, undefined, undefined, undefined);
-          if (state.turnEnded && !finished) {
-            finished = true;
-            if (textStarted && !textEnded) { textEnded = true; this.push({ type: "text-end", id: "t" }); }
-            if (thinkingStarted && !thinkingEnded) { thinkingEnded = true; this.push({ type: "reasoning-end", id: "r" }); }
-            this.push({ type: "finish", finishReason: { unified: sawToolCall ? "tool-calls" : "stop", raw: sawToolCall ? "toolUse" : "stop" },
-              usage: { inputTokens: {}, outputTokens: {} }, providerMetadata: { cursorNative: { runtime: "js", nativeVersion: "js-0.3.0" } } });
-            this.finish();
-          }
-        } catch {}
-      },
-      (bytes: Uint8Array) => {
-        if (!finished) {
-          finished = true;
-          if (textStarted && !textEnded) { textEnded = true; this.push({ type: "text-end", id: "t" }); }
-          if (thinkingStarted && !thinkingEnded) { thinkingEnded = true; this.push({ type: "reasoning-end", id: "r" }); }
-          const isToolUse = sawToolCall;
-          this.push({ type: "finish", finishReason: { unified: isToolUse ? "tool-calls" : "stop", raw: isToolUse ? "toolUse" : "stop" },
-            usage: { inputTokens: {}, outputTokens: {} }, providerMetadata: { cursorNative: { runtime: "js", nativeVersion: "js-0.3.0" } } });
-        }
-        this.finish();
-      },
-    );
-
-    this.bridge.onData((chunk: Buffer) => { parser(chunk); });
-    this.bridge.onClose((code: number) => {
-      if (!finished) {
-        finished = true;
-        if (textStarted && !textEnded) { textEnded = true; this.push({ type: "text-end", id: "t" }); }
-        if (thinkingStarted && !thinkingEnded) { thinkingEnded = true; this.push({ type: "reasoning-end", id: "r" }); }
-        if (code === 0) {
-          this.push({ type: "finish", finishReason: { unified: sawToolCall ? "tool-calls" : "stop", raw: sawToolCall ? "toolUse" : "stop" },
-            usage: { inputTokens: {}, outputTokens: {} }, providerMetadata: { cursorNative: { runtime: "js", nativeVersion: "js-0.3.0" } } });
-        } else {
-          this.push({ type: "error", error: `Cursor bridge closed (code ${code})` });
-        }
-      }
-      this.finish();
-    });
-  }
-
-  private push(event: Event) {
-    if (this.done) return;
-    const json = JSON.stringify(event);
-    if (this.resolve) { const r = this.resolve; this.resolve = null; r(json); return; } this.events.push(json);
-  }
-  private finish(keepBridge = false) {
-    if (this.done) return;
-    this.done = true;
-    if (!keepBridge) { try { this.bridge.end(); } catch {} }
-    if (this.resolve) { const r = this.resolve; this.resolve = null; r(null); }
-  }
-  async nextEvent(): Promise<string | null | undefined> {
-    if (this.events.length > 0) return this.events.shift()!;
-    if (this.done) return null;
-    return new Promise<string | null | undefined>(resolve => { this.resolve = resolve; });
-  }
-  cancel(): void { try { this.bridge.end(); } catch {} this.finish(); }
-  async setAccessToken(_token: string): Promise<void> {}
-}
-
-function toOpenAIMessages(input: StartInput): any[] {
+// Convert StartInput.prompt (NativeTranscript) to Pi Context (messages + systemPrompt + tools)
+function toPiContext(input: StartInput): { messages: any[]; systemPrompt: string; tools: any[] } {
   const messages: any[] = [];
+  let systemPrompt = "";
+  const tools = (input.tools ?? []) as Array<Record<string, unknown>>;
+
   for (const msg of input.prompt as Array<Record<string, unknown>>) {
     if (msg.role === "system") {
       const content = typeof msg.content === "string" ? msg.content : "";
-      if (content) messages.push({ role: "system", content });
-    } else if (msg.role === "user") {
+      if (content) systemPrompt = systemPrompt ? systemPrompt + "\n\n" + content : content;
+      continue;
+    }
+    if (msg.role === "user") {
       const content = Array.isArray(msg.content)
         ? (msg.content as Array<Record<string, unknown>>).map(p => {
             if (p.type === "text") return { type: "text", text: p.text };
-            if (p.type === "file" || p.type === "image") return { type: "image_url", image_url: { url: `data:${p.mediaType || p.mimeType};base64,${p.data}` } };
+            if (p.type === "file") return { type: "image", data: p.data, mimeType: p.mediaType || p.mimeType };
             return { type: "text", text: JSON.stringify(p) };
           })
         : [{ type: "text", text: String(msg.content ?? "") }];
-      messages.push({ role: "user", content });
-    } else if (msg.role === "assistant") {
+      messages.push({ role: "user", content, timestamp: Date.now() });
+      continue;
+    }
+    if (msg.role === "assistant") {
       const parts = Array.isArray(msg.content) ? msg.content : [];
-      const content: any[] = [];
-      const tool_calls: any[] = [];
-      for (const p of parts as Array<Record<string, unknown>>) {
-        if (p.type === "text" && p.text) content.push({ type: "text", text: p.text });
-        else if (p.type === "reasoning" && p.text) content.push({ type: "text", text: p.text });
-        else if (p.type === "tool-call" || p.type === "toolCall") {
+      const content = parts.map((p: Record<string, unknown>) => {
+        if (p.type === "text") return { type: "text", text: p.text };
+        if (p.type === "reasoning") return { type: "thinking", thinking: p.text };
+        if (p.type === "tool-call" || p.type === "toolCall") {
           let args = p.input || p.arguments || {};
           if (typeof args === "string") { try { args = JSON.parse(args); } catch {} }
-          tool_calls.push({ id: String(p.toolCallId || p.id || ""), type: "function", function: { name: String(p.toolName || p.name || ""), arguments: JSON.stringify(args) } });
+          return { type: "toolCall", id: String(p.toolCallId || p.id || ""), name: String(p.toolName || p.name || ""), arguments: args };
         }
-      }
-      messages.push({ role: "assistant", content: content.length ? content : "", tool_calls: tool_calls.length ? tool_calls : undefined });
-    } else if (msg.role === "tool") {
+        return null;
+      }).filter(Boolean);
+      messages.push({
+        role: "assistant", content,
+        api: "cursor-native", provider: "cursor", model: input.modelId,
+        timestamp: Date.now(),
+      });
+      continue;
+    }
+    if (msg.role === "tool") {
       const parts = Array.isArray(msg.content) ? msg.content : [];
       for (const p of parts as Array<Record<string, unknown>>) {
         if (p.type === "tool-result" || p.type === "toolResult") {
@@ -179,59 +65,159 @@ function toOpenAIMessages(input: StartInput): any[] {
           if (typeof output === "string") text = output;
           else if (output && typeof output === "object" && "value" in output) text = String(output.value);
           else if (output && typeof output === "object" && "type" in output && output.type === "text") text = String(output.value);
-          messages.push({ role: "tool", tool_call_id: String(p.toolCallId || ""), content: text, is_error: p.isError === true });
+          messages.push({
+            role: "toolResult",
+            toolCallId: String(p.toolCallId || ""),
+            toolName: String(p.toolName || ""),
+            content: [{ type: "text", text }],
+            isError: p.isError === true,
+            timestamp: Date.now(),
+          });
         }
       }
+      continue;
     }
   }
-  return messages;
+  return { messages, systemPrompt, tools };
 }
 
 function resolveModelId(id: string): string { return id === "auto" ? "default" : id; }
 
+// JsStream: wraps Pi's AssistantMessageEventStream as RustStream
+class JsStream implements RustStream {
+  private piStream: any;
+  private iterator: AsyncIterator<any> | null = null;
+  private events: string[] = [];
+  private done = false;
+  private resolve: ((v: string | null | undefined) => void) | null = null;
+  private cancelFn: (() => void) | null = null;
+
+  constructor(piStream: any, cancelFn: () => void) {
+    this.piStream = piStream;
+    this.cancelFn = cancelFn;
+    this.startReading();
+  }
+
+  private async startReading() {
+    try {
+      this.iterator = this.piStream[Symbol.asyncIterator]();
+      while (true) {
+        const { value, done } = await this.iterator.next();
+        if (done) break;
+        if (!value) continue;
+
+        // Pi events use underscores: text_start, text_delta, etc.
+        // RustStream expects hyphens: text-start, text-delta, etc.
+        const ev = value as Record<string, unknown>;
+        const type = ev.type as string;
+
+        let rustEvent: Record<string, unknown> | null = null;
+
+        if (type === "text_start") {
+          rustEvent = { type: "text-start", id: "t" };
+        } else if (type === "text_delta") {
+          rustEvent = { type: "text-delta", id: "t", delta: ev.delta || "" };
+        } else if (type === "text_end") {
+          rustEvent = { type: "text-end", id: "t" };
+        } else if (type === "thinking_start") {
+          rustEvent = { type: "reasoning-start", id: "r" };
+        } else if (type === "thinking_delta") {
+          rustEvent = { type: "reasoning-delta", id: "r", delta: ev.delta || "" };
+        } else if (type === "thinking_end") {
+          rustEvent = { type: "reasoning-end", id: "r" };
+        } else if (type === "toolcall_start") {
+          // Tool call started: don't emit yet, wait for toolcall_end
+        } else if (type === "toolcall_delta") {
+          // Accumulate tool input
+        } else if (type === "toolcall_end") {
+          const tc = (ev as any).toolCall || (ev as any).partial?.content?.findLast?.((c: any) => c.type === "toolCall");
+          if (tc) {
+            const id = String(tc.id || "");
+            const name = String(tc.name || "");
+            const args = JSON.stringify(tc.arguments || {});
+            rustEvent = { type: "tool-input-start", id, toolName: name };
+            this.push(JSON.stringify(rustEvent));
+            rustEvent = { type: "tool-input-delta", id, delta: args };
+            this.push(JSON.stringify(rustEvent));
+            rustEvent = { type: "tool-input-end", id };
+            this.push(JSON.stringify(rustEvent));
+            rustEvent = { type: "tool-call", toolCallId: id, toolName: name, input: args, providerExecuted: false };
+          }
+        } else if (type === "done") {
+          const reason = (ev as any).reason;
+          const isTool = reason === "toolUse";
+          rustEvent = {
+            type: "finish",
+            finishReason: { unified: isTool ? "tool-calls" : "stop", raw: isTool ? "toolUse" : "stop" },
+            usage: { inputTokens: {}, outputTokens: {} },
+            providerMetadata: { cursorNative: { runtime: "js", nativeVersion: "js-0.3.0" } },
+          };
+        } else if (type === "error") {
+          const err = (ev as any).error;
+          rustEvent = { type: "error", error: String(err?.errorMessage || err?.message || "unknown error") };
+        }
+
+        if (rustEvent) this.push(JSON.stringify(rustEvent));
+      }
+    } catch (e) {
+      this.push(JSON.stringify({ type: "error", error: String((e as Error).message) }));
+    }
+    this.finish();
+  }
+
+  private push(json: string) {
+    if (this.done) return;
+    if (this.resolve) { const r = this.resolve; this.resolve = null; r(json); return; }
+    this.events.push(json);
+  }
+
+  private finish() {
+    if (this.done) return;
+    this.done = true;
+    if (this.resolve) { const r = this.resolve; this.resolve = null; r(null); }
+  }
+
+  async nextEvent(): Promise<string | null | undefined> {
+    if (this.events.length > 0) return this.events.shift()!;
+    if (this.done) return null;
+    return new Promise<string | null | undefined>(resolve => { this.resolve = resolve; });
+  }
+
+  cancel(): void {
+    try { this.iterator?.return?.(); } catch {}
+    this.cancelFn?.();
+    this.finish();
+  }
+
+  async setAccessToken(_token: string): Promise<void> {}
+}
+
 export class JsEngine implements RustEngine {
   async start(request: string, accessToken: string): Promise<RustStream> {
     const input: StartInput = JSON.parse(request);
-    const openaiMessages = toOpenAIMessages(input);
-    const parsed = parseMessages(openaiMessages);
+    const { messages, systemPrompt, tools } = toPiContext(input);
     const modelId = resolveModelId(input.modelId);
-    const openaiTools = ((input.tools ?? []) as Array<Record<string, unknown>>).map(t => ({
-      type: "function", function: { name: String(t.name || ""), description: String(t.description || ""), parameters: t.parameters || t.inputSchema || { type: "object" } },
-    }));
-    const mcpTools = openaiTools.length ? buildMcpToolDefinitions(openaiTools as any) : [];
-    // Build requestTurns: if there's an inFlightTurn, add tool results back to it
-    // (stripInFlightResults removes them, but stateless mode needs them in the prompt).
-    let requestTurns = parsed.turns;
-    if (parsed.inFlightTurn) {
-      const turnWithResults = {
-        ...parsed.inFlightTurn,
-        steps: parsed.inFlightTurn.steps.map(step => {
-          if (step.kind === "toolCall") {
-            const result = parsed.toolResults.find(r => r.toolCallId === step.toolCallId);
-            if (result) return { ...step, result: { content: result.content, images: result.images ?? [], isError: result.isError ?? false } };
-          }
-          return step;
-        }),
-      };
-      requestTurns = [...parsed.turns, turnWithResults];
-    }
-    const payload = buildCursorRequest({
-      modelId, systemPrompt: parsed.systemPrompt, userText: parsed.userText, turns: requestTurns,
-      conversationId: input.scope.slice(0, 36) || randomUUID(), maxMode: !!input.maxMode,
-      cursorModelParameters: (input.modelParameters ?? []).map(p => ({ id: p.id, value: p.value })),
-      mcpTools, userImages: (parsed.userImages || []) as any,
+
+    const model = {
+      id: modelId,
+      api: "cursor-native",
+      provider: "cursor",
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    };
+
+    const streamFn = createCursorNativeStream({
+      getAccessToken: async () => accessToken,
     });
 
-    const bridge = createInProcessBridge({
-      url: input.agentUrl || AGENT, rpcPath: "/agent.v1.AgentService/Run", accessToken, persistent: false,
-    } as SpawnBridgeOptions, () => {});
+    const piStream = streamFn(model, { messages, systemPrompt, tools }, {
+      sessionId: input.scope,
+      toolChoice: input.toolChoice === "none" ? "none" : "auto",
+      ...(input.reasoning ? { reasoning: input.reasoning } : {}),
+    });
 
-    const stream = new JsStream(bridge, payload);
-    await new Promise<void>(resolve => setImmediate(resolve));
-    bridge.write(frameConnectMessage(payload.requestBody));
-    const hb = setInterval(() => { try { bridge.write(makeHeartbeatBytes()); } catch {} }, 5000);
-    hb.unref?.();
-    return stream;
+    return new JsStream(piStream, () => {
+      try { piStream.return?.(); } catch {}
+    });
   }
 
   async listModels(accessToken: string, url?: string): Promise<string> {
@@ -247,10 +233,12 @@ export class JsEngine implements RustEngine {
     } catch {}
     return JSON.stringify(models);
   }
+
   async remove(_scope: string): Promise<void> {}
   shutdown(): void {}
   resourceStats(): string { return JSON.stringify({ actors: 0, bytes: 0 }); }
   async maintainCache(_scope: string, _apply?: boolean): Promise<string> { return JSON.stringify({}); }
   async getUsage(_accessToken: string): Promise<string> { return JSON.stringify({}); }
 }
+
 export const jsNativeVersion = (): string => "js-0.3.0";

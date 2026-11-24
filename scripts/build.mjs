@@ -6,7 +6,12 @@ const targets = [
   { host: "pi", entryPoints: ["packages/pi/src/index.ts"], outdir: "packages/pi/dist" },
 ];
 for (const target of targets) {
-  const external = target.host === "native" ? ["node:crypto", "node:http2", "node:fs", "node:os", "node:path", "node:net", "node:tls", "node:http", "node:https"] : undefined;
+  const nativeExternal = [
+      "node:crypto", "node:http2", "node:fs", "node:os", "node:path",
+      "node:net", "node:tls", "node:http", "node:https",
+      "@earendil-works/pi-ai", "@earendil-works/pi-coding-agent",
+    ];
+    const external = target.host === "native" ? nativeExternal : undefined;
   const result = await build({ entryPoints: target.entryPoints, outdir: target.outdir, bundle: true, platform: "node", target: "node22", format: "esm", ...(external ? { external } : { packages: "external" }), sourcemap: true, metafile: true });
   // Keep the host-facing TS imports under Pi's public extension module mapping.
   if (target.host === "pi") await copyFile("packages/pi/src/extension.ts", "packages/pi/dist/extension.ts");
