@@ -13,6 +13,9 @@ export type { CursorNativeStreamConfig } from "./cursor-protocol/stream/types.js
 // Re-export auth helpers so hosts (OpenCode) share the same cursor-protocol layer.
 export { createCursorAuthClient, getTokenExpiry, type CursorCredentials } from "./cursor-protocol/auth/oauth.js";
 export { redactSecrets } from "./cursor-protocol/utils/security.js";
+// Re-export fallback models so hosts can show a full catalog before the first
+// network discovery (which requires auth).
+export { FALLBACK_MODELS } from "./cursor-protocol/models/parameterized.js";
 export interface RustStream {
   nextEvent(): Promise<string | null | undefined>;
   cancel(): void;

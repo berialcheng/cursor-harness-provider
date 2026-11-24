@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { Plugin, Model, Provider, Integration, Credential } from "@opencode/plugin";
 import { createNativeModel, PROVIDER_ID, PACKAGE_ID, SESSION_HEADER, WORKSPACE_HEADER, REQUEST_KIND_HEADER, type NativeModelOptions } from "./model.js";
 import { createRustEngine } from "@cursor-harness-provider/native";
-import { createCursorAuthClient, type CursorCredentials, getTokenExpiry } from "@cursor-harness-provider/native";
+import { createCursorAuthClient, type CursorCredentials, getTokenExpiry, FALLBACK_MODELS } from "@cursor-harness-provider/native";
 interface CursorModel { id: string; name: string; reasoning: boolean; contextWindow: number; maxTokens: number; requestedModelId?: string; parameters?: unknown[]; requiresMaxMode?: boolean; supportsImages?: boolean; metadataOnly?: boolean; }
 
 const providerID = PROVIDER_ID as Provider.ID;
@@ -42,7 +42,15 @@ const plugin: Plugin.Plugin = {
     const registrations: Array<{ dispose(): Promise<void> }> = [];
     const auth = createCursorAuthClient();
     const workspace = ctx.location.directory ?? process.cwd();
-    const autoInventory = (): CursorModel[] => [{ id: "auto", name: "Auto (Cursor)", reasoning: false, contextWindow: 200000, maxTokens: 8192 }];
+    const autoInventory = (): CursorModel[] => {
+      // Use FALLBACK_MODELS (from cursor-protocol's bundled catalog.json) instead
+      // of a single "auto" entry, so users see the full model list before auth.
+      // When refreshCatalog succeeds (after /connect or CURSOR_ACCESS_TOKEN), the
+      // live catalog replaces this fallback.
+      const fallback = directCatalogModels(FALLBACK_MODELS as CursorModel[]);
+      const auto: CursorModel = { id: "auto", name: "Auto (Cursor)", reasoning: false, contextWindow: 200000, maxTokens: 8192, supportsImages: true };
+      return [auto, ...fallback.filter(m => m.id !== "auto")];
+    };
     let inventory = autoInventory();
     let inventoryIdentity: string | undefined;
     let generation = 0;
@@ -124,7 +132,7 @@ const plugin: Plugin.Plugin = {
         if (!inventory.some(m => m.id === "auto")) inventory.unshift(autoInventory()[0]!);
         inventoryIdentity = identity;
         await ctx.provider.reload();
-      } catch {
+      } catch (e) {
         // The current generation is already conservative Auto. A late failure
         // must not erase a newer account's successful catalog. Never log auth.
       }
