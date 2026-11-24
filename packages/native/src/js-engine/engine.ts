@@ -126,6 +126,7 @@ class JsStream implements RustStream {
         const rid = idx === undefined ? "r" : "r" + idx;
 
         // Simple text/thinking events use the lookup table.
+        // thinking_* events use the reasoning id (rN), text_* events use the text id (tN).
         const mapper = EVENT_MAP[type];
         if (mapper) { this.push(JSON.stringify(mapper(ev, type.startsWith("thinking") ? rid : id))); continue; }
 
