@@ -75,7 +75,7 @@ function effortId(value: string): string {
 }
 function parseEffort(id: string): { base: string; level?: ModelThinkingLevel } {
   // Direct IDs remain directly runnable; only observed sibling IDs are linked.
-  const match = /^(.*?)-(none|minimal|low|medium|high|xhigh|extra-high)(-thinking)?(-fast)?$/.exec(id);
+  const match = /^(.*?)-(none|minimal|low|medium|high|xhigh|extra-high|max)(-thinking)?(-fast)?$/.exec(id);
   return match ? { base: match[1]! + (match[3] ?? "") + (match[4] ?? ""), level: effort(match[2]) } : { base: id };
 }
 
