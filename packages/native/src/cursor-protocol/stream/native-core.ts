@@ -1269,6 +1269,17 @@ function writeNativeStream(
         debugLog("native.stream.process_error", { requestId, message });
         if (!cancelled) {
           cancelled = true;
+          // Persist blob store so blobs set during this turn survive the error.
+          // Without this, cursor server may reference blobs in the next turn
+          // that were set here but never merged to the stored conversation.
+          persistAbortedConversationState(
+            convKey,
+            checkpointRef.current,
+            blobStore,
+            persistenceTurns,
+            currentTurn,
+            emittedExecs.length > 0 ? emittedExecs : preservedMidPauseExecs,
+          );
           idleWatchdog.clear();
           options?.signal?.removeEventListener("abort", abort);
           cleanupBridge(bridge, heartbeatTimer, bridgeKey);
