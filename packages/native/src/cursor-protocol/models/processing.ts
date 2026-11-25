@@ -250,7 +250,21 @@ export function processModels(raw: CursorModel[]): ProcessedModel[] {
   >();
 
   for (const model of raw) {
-    const p = parseModelId(model.id);
+    let p = parseModelId(model.id);
+    // If this model is a max-mode variant and parseModelId stripped -max as
+    // effort=max, it's actually a max-mode base (e.g. grok-4.5-max is the
+    // base for grok-4.5-max-low/medium/high, not effort=max). Restore -max
+    // to the base so it groups with its effort siblings, not with grok-4.5.
+    if (p.effort === "max" && (model as any).requestedMaxMode === true) {
+      // Treat -max as a max-mode base only when:
+      // 1. Model ID ends with -max (not -max-mode-max or -max-max)
+      // 2. The parsed base doesn't already contain -max (e.g. grok-4.5-max
+      //    has base="grok-4.5" → treat -max as base; glm-5.2-max-max has
+      //    base="glm-5.2-max" which already contains -max → treat -max as effort)
+      if (model.id.endsWith("-max") && !p.base.endsWith("-max") && !model.id.includes("-max-mode-max")) {
+        p = { ...p, base: p.base + "-max", effort: "" };
+      }
+    }
     const key = `${p.base}|${p.fast}|${p.thinking}`;
     let g = groups.get(key);
     if (!g) {
