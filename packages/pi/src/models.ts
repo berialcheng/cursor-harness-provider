@@ -165,7 +165,7 @@ export class CursorCatalog {
       routes[parsed.level] = { ...entry.defaultRoute, effort: parsed.level === "off" ? "none" : parsed.level };
       siblings.set(parsed.base, routes);
     }
-    for (const entry of entries.values()) Object.assign(entry.routes, siblings.get(entry.model.id));
+    for (const entry of entries.values()) Object.assign(entry.routes, siblings.get(parseEffort(entry.model.id).base));
     const seenMetadata = new Set<string>();
     for (const row of sourceRows) {
       const meta = row.parameterized;
@@ -338,6 +338,19 @@ function dedupDefinitions(models: Model<Api>[]): Model<Api>[] {
     const rep = parsed.find(({ p }: any) => p.level === "medium")
       ?? parsed.find(({ p }: any) => p.level === undefined)
       ?? parsed[0]!;
+    // Merge thinkingLevelMap from all effort variants so :high/:low/:max all work
+    if (rep.m.thinkingLevelMap) {
+      const merged = { ...rep.m.thinkingLevelMap };
+      for (const { m, p } of parsed) {
+        if (m !== rep.m && m.thinkingLevelMap && p.level) {
+          const piLevel = p.level === "none" ? "off" : p.level;
+          if (merged[piLevel] === null || merged[piLevel] === undefined) {
+            merged[piLevel] = m.thinkingLevelMap[piLevel] ?? (p.level === "none" ? "none" : p.level);
+          }
+        }
+      }
+      rep.m.thinkingLevelMap = merged;
+    }
     // Rename to base (strip effort suffix) since thinkingLevelMap handles effort
     rep.m.id = parseEffort(rep.m.id).base;
     // If this is a max-mode group, rename -max/-max-mode to -mm

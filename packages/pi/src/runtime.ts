@@ -234,7 +234,10 @@ export class PiRustRuntime {
       const account = accountPartition(token.trim()), restored = new CursorCatalog(), key = this.catalogKey(account, url);
       restored.ensureAccount(account);
       const catalog = restored.restore(context.stored, account, url) ? restored : this.catalogs.get(key) ?? restored;
-      const published = await context.publish({ update: () => { if (!this.closed && !context.signal.aborted) this.installCatalog(catalog, account, url); } });
+      // Persist the restored catalog's definitions (with correct thinkingLevelMap
+      // from dedupDefinitions) so Pi's TUI shows all available thinking levels.
+      const published = await context.publish({ persist: { models: catalog.persistedModels(url), checkedAt: Date.now() },
+        update: () => { if (!this.closed && !context.signal.aborted) this.installCatalog(catalog, account, url); } });
       context.signal.throwIfAborted();
       if (this.closed) throw new Error("Cursor session is shut down");
       return (published ? catalog : this.catalogs.get(key) ?? this.bootstrap).definitions(url);
