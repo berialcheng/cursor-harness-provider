@@ -324,9 +324,18 @@ function handleKvMessage(
       });
       setLastStreamEvent("kv_blob_miss");
       if (convKey) markBlobMiss(convKey);
-      throw new Error(
-        `Cursor asked for blob ${blobIdKey.slice(0, 16)} that is not in the local store (${blobStore.size} entries). Refusing to answer empty.`,
+      // Return empty blobData instead of throwing. Throwing aborts the entire
+      // stream and can cause repeated failures if cursor server keeps requesting
+      // the same blob. Returning empty lets cursor server handle the missing
+      // data gracefully (it may skip the referenced content or retry).
+      // Also drop the checkpoint so the next turn rebuilds from the transcript.
+      sendKvResponse(
+        kvMsg,
+        "getBlobResult",
+        create(GetBlobResultSchema, { blobData: new Uint8Array() }),
+        sendFrame,
       );
+      return true;
     }
     sendKvResponse(
       kvMsg,
