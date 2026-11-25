@@ -20,6 +20,20 @@ export function directCatalogModels(models: CursorModel[]): ProcessedModel[] {
 }
 
 export function catalogModel(model: ProcessedModel): Model.Info {
+  // Build variant entries for each supported effort level. OpenCode merges
+  // variant.headers into the request headers, so we pass reasoning effort
+  // via a header that nativeReasoning() reads.
+  const variants: Model.Variant[] = [];
+  if (model.supportsEffort && model.effortMap) {
+    for (const [piLevel, cursorEffort] of Object.entries(model.effortMap)) {
+      if (cursorEffort !== null) {
+        variants.push({
+          id: piLevel as Model.VariantID,
+          headers: { "x-cursor-reasoning": cursorEffort },
+        });
+      }
+    }
+  }
   return {
     id: model.id as Model.ID,
     modelID: (model.requestedModelId ?? model.id) as Model.ID,
@@ -27,7 +41,7 @@ export function catalogModel(model: ProcessedModel): Model.Info {
     name: model.name,
     capabilities: { tools: true, input: model.supportsImages !== false ? ["text", "image"] : ["text"], output: ["text"], temperature: false },
     limit: { context: model.contextWindow, output: model.maxTokens },
-    variants: [], status: "active", enabled: true, time: { released: 0 }, cost: [],
+    variants, status: "active", enabled: true, time: { released: 0 }, cost: [],
   };
 }
 

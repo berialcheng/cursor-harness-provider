@@ -36,6 +36,10 @@ export function requestHeader(options: LanguageModelV3CallOptions, name: string)
   return Object.entries(options.headers ?? {}).find(([key]) => key.toLowerCase() === name)?.[1];
 }
 export function nativeReasoning(options: LanguageModelV3CallOptions): string | undefined {
+  // Read from variant headers (set by OpenCode when user selects #high, #low, etc.)
+  const headerReasoning = requestHeader(options, "x-cursor-reasoning");
+  if (headerReasoning) return headerReasoning;
+  // Also check providerOptions for programmatic callers
   for (const key of ["cursorNative", "cursor-native", "opencode-cursor-native"]) {
     const value = options.providerOptions?.[key]?.reasoningEffort;
     if (typeof value === "string") return value;
