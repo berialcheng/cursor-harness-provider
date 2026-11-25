@@ -13,10 +13,10 @@ function oauthCredential(value: CursorCredentials): Credential.OAuth {
   return { type: "oauth", methodID: oauthMethodID, ...value };
 }
 
-/** Dedup effort variants into one model with thinkingLevelMap, then filter to basic models. */
+/** Dedup effort variants, then filter to non-metadata-only models. */
 export function directCatalogModels(models: CursorModel[]): ProcessedModel[] {
   const processed = processModels(models as CursorModel[]);
-  return processed.filter(model => !model.metadataOnly && !model.parameters?.length && !model.requiresMaxMode);
+  return processed.filter(model => !model.metadataOnly);
 }
 
 export function catalogModel(model: ProcessedModel): Model.Info {
