@@ -362,6 +362,11 @@ export class PiRustRuntime {
     const env0 = this.environment(options.env);
     const authTimeout = boundedTimeout(env0, "PI_CURSOR_AUTH_TIMEOUT_MS", 25000, 30000);
     const agentUrl0 = endpoint(env0.PI_CURSOR_AGENT_URL ?? env0.CURSOR_AGENT_URL ?? model.baseUrl ?? AGENT_URL);
+    // Parse effort suffix from a model ID (same logic as models.ts parseEffort)
+    const parseEffortId = (id: string): { base: string; level?: string } => {
+      const match = /^(.*?)-(none|minimal|low|medium|high|xhigh|extra-high)(-thinking)?(-fast)?$/.exec(id);
+      return match ? { base: match[1]! + (match[3] ?? "") + (match[4] ?? ""), level: match[2] } : { base: id };
+    };
     // this.activeAccount is already the catalog key; this.activeEndpoint is its url.
     const catalog0 = (this.activeAccount && this.activeEndpoint === agentUrl0)
       ? this.catalogs.get(this.activeAccount) : undefined;
@@ -404,18 +409,38 @@ export class PiRustRuntime {
         // from a fresh engine.listModels so parameterized models get the correct
         // cursor_model_id (e.g. "glm-5p3" + params, not "glm-5p3-max-high").
         if (model.id !== "auto") {
-          const existing = rawRoutingByModelId.get(model.id)?.[""];
-          if (!existing || existing.modelId === model.id) {
+          // Check if routing exists for model.id, accounting for -mm suffix
+          const lookupId = model.id.replace(/-mm-/g, "-max-").replace(/-mm$/, "-max");
+          const existing = rawRoutingByModelId.get(model.id)?.[""] ?? rawRoutingByModelId.get(lookupId)?.[""];
+          if (!existing || existing.modelId === model.id || existing.modelId === lookupId) {
             try {
               const rawJson = await this.getEngine().listModels(binding.accessToken, agentUrl0);
+              // Collect routes by deduped base so each effort variant maps correctly
+              const baseRoutes = new Map<string, Record<string, { modelId: string; parameters?: Array<{ id: string; value: string }>; requiresMaxMode?: boolean; requestedMaxMode?: boolean }>>();
               for (const m of JSON.parse(rawJson) as Array<Record<string, unknown>>) {
                 const mid = m.id as string;
                 const reqId = m.requestedModelId as string | undefined;
-                if (reqId && reqId !== mid) {
-                  const params = Array.isArray(m.parameters) ? m.parameters as Array<{ id: string; value: string }> : undefined;
-                  const maxMode = m.requestedMaxMode === true || m.requiresMaxMode === true;
-                  rawRoutingByModelId.set(mid, { "": { modelId: reqId, ...(params?.length ? { parameters: params } : {}), ...(maxMode ? { requiresMaxMode: true, requestedMaxMode: true } : {}) } });
+                if (!reqId || reqId === mid) continue;
+                const params = Array.isArray(m.parameters) ? m.parameters as Array<{ id: string; value: string }> : undefined;
+                const maxMode = m.requestedMaxMode === true || m.requiresMaxMode === true;
+                const route: { modelId: string; parameters?: Array<{ id: string; value: string }>; requiresMaxMode?: boolean; requestedMaxMode?: boolean } = { modelId: reqId, ...(params?.length ? { parameters: params } : {}), ...(maxMode ? { requiresMaxMode: true, requestedMaxMode: true } : {}) };
+                rawRoutingByModelId.set(mid, { "": route });
+                // Also set -mm alias for max-mode models
+                if (maxMode) {
+                  const mmId = mid.replace(/-max-mode-/g, "-mm-").replace(/-max-mode$/, "-mm").replace(/-max-/g, "-mm-").replace(/-max$/, "-mm");
+                  if (mmId !== mid) rawRoutingByModelId.set(mmId, { "": route });
+                  // Collect by deduped base so effort variants map correctly
+                  const parsed = parseEffortId(mmId);
+                  const baseKey = parsed.level ? parsed.base : mmId;
+                  const effortKey = parsed.level ?? "";
+                  let routes = baseRoutes.get(baseKey);
+                  if (!routes) { routes = {}; baseRoutes.set(baseKey, routes); }
+                  routes[effortKey] = route;
                 }
+              }
+              // Set deduped base routes with all effort variants
+              for (const [baseKey, routes] of baseRoutes) {
+                rawRoutingByModelId.set(baseKey, routes);
               }
             } catch { /* best effort; let cursor-protocol fall back */ }
           }

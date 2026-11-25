@@ -94,7 +94,11 @@ export class CursorCatalog {
   isFor(account: string): boolean { return this.account === account; }
   ensureAccount(account: string): void { if (!this.isFor(account)) this.reset(account); }
   definitions(endpoint = AGENT_URL): ProviderModelConfig[] {
-    const all = [...this.entries.values()].map(({ model }) => ({ ...structuredClone(model), baseUrl: endpoint }));
+    const all = [...this.entries.values()].map(({ model, defaultRoute }) => ({
+      ...structuredClone(model),
+      baseUrl: endpoint,
+      ...(defaultRoute.maxMode ? { _maxMode: true } : {}),
+    }));
     return dedupDefinitions(all);
   }
   size(): number { return this.entries.size; }
@@ -228,7 +232,16 @@ export class CursorCatalog {
     return this.definitions();
   }
   route(id: string, reasoning?: string): CursorRoute {
-    const entry = this.entries.get(id);
+    // Try direct lookup, then fall back to -mm → -max/-max-mode mapping
+    let entry = this.entries.get(id);
+    if (!entry && id.includes("-mm")) {
+      const maxId = id.replace(/-mm-/g, "-max-").replace(/-mm$/, "-max");
+      entry = this.entries.get(maxId);
+      if (!entry) {
+        const maxModeId = id.replace(/-mm-/g, "-max-mode-").replace(/-mm$/, "-max-mode");
+        entry = this.entries.get(maxModeId);
+      }
+    }
     if (!entry) throw new Error("Cursor model is not in this account's Rust-discovered catalog; run /cursor.models");
     // Pi represents thinking:off as reasoning:undefined. Prefer an advertised none sibling.
     const route = reasoning === undefined ? entry.routes.off ?? entry.defaultRoute : entry.routes[reasoning as ModelThinkingLevel];
@@ -256,7 +269,14 @@ export class CursorCatalog {
         if (level === "off") add("none", route);
         else add(level, route);
       }
-      if (Object.keys(routes).length) lookup.set(id, routes);
+      if (Object.keys(routes).length) {
+        lookup.set(id, routes);
+        // Add -mm alias for max-mode models so dedupDefinitions' -mm suffix resolves
+        if (entry.defaultRoute.maxMode) {
+          const mmId = maxModeSuffix(id);
+          if (mmId !== id) lookup.set(mmId, routes);
+        }
+      }
     }
     return lookup;
   }
@@ -265,6 +285,15 @@ export class CursorCatalog {
 // Dedup effort variants in definitions output: collapse models with effort
 // suffixes (e.g. cursor-grok-4.5-high, -low, -medium) into a single base
 // model (cursor-grok-4.5) that keeps the thinkingLevelMap for :level switching.
+// Max Mode models get a -mm suffix to disambiguate from effort=max.
+function maxModeSuffix(id: string): string {
+  // Replace -max or -max-mode (Cursor's Max Mode naming) with -mm
+  if (id.endsWith("-max-mode")) return id.slice(0, -9) + "-mm";
+  if (/\-max-mode-/.test(id)) return id.replace(/-max-mode-/g, "-mm-");
+  if (id.endsWith("-max")) return id.slice(0, -4) + "-mm";
+  if (/\-max-/.test(id)) return id.replace(/-max-/g, "-mm-");
+  return id;
+}
 function dedupDefinitions(models: Model<Api>[]): Model<Api>[] {
   const groups = new Map<string, Model<Api>[]>();
   for (const m of models) {
@@ -280,13 +309,21 @@ function dedupDefinitions(models: Model<Api>[]): Model<Api>[] {
     // Dedup when multiple effort variants, OR a single variant with an effort
     // suffix (e.g. glm-5.2-high → glm-5.2, since thinkingLevelMap handles effort).
     const hasEffortSuffix = parsed.some(({ p }: any) => p.level !== undefined);
-    if (group.length === 1 && !hasEffortSuffix) { result.push(group[0]!); continue; }
+    if (group.length === 1 && !hasEffortSuffix) {
+      // Single model with no effort suffix — rename if it's a max-mode variant
+      const m = group[0]!;
+      if ((m as any)._maxMode) m.id = maxModeSuffix(m.id);
+      result.push(m);
+      continue;
+    }
     // Pick representative: prefer medium, then default (no effort), then first
     const rep = parsed.find(({ p }: any) => p.level === "medium")
       ?? parsed.find(({ p }: any) => p.level === undefined)
       ?? parsed[0]!;
     // Rename to base (strip effort suffix) since thinkingLevelMap handles effort
     rep.m.id = parseEffort(rep.m.id).base;
+    // If this is a max-mode group, rename -max/-max-mode to -mm
+    if ((rep.m as any)._maxMode) rep.m.id = maxModeSuffix(rep.m.id);
     result.push(rep.m);
   }
   return result;
