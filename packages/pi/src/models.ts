@@ -79,6 +79,15 @@ function parseEffort(id: string): { base: string; level?: ModelThinkingLevel } {
   return match ? { base: match[1]! + (match[3] ?? "") + (match[4] ?? ""), level: effort(match[2]) } : { base: id };
 }
 
+/** Replace -max or -max-mode (Cursor's Max Mode naming) with -mm to disambiguate from effort=max. */
+function maxModeSuffix(id: string): string {
+  if (id.endsWith("-max-mode")) return id.slice(0, -9) + "-mm";
+  if (/-max-mode-/.test(id)) return id.replace(/-max-mode-/g, "-mm-");
+  if (id.endsWith("-max")) return id.slice(0, -4) + "-mm";
+  if (/-max-/.test(id)) return id.replace(/-max-/g, "-mm-");
+  return id;
+}
+
 /** Pure catalog conversion. Rust alone fetches/decodes metadata and runs the wire protocol. */
 export class CursorCatalog {
   private entries = new Map<string, Entry>();
@@ -255,6 +264,10 @@ export class CursorCatalog {
    */
   rawRoutingByModelId(): Map<string, Record<string, { modelId: string; parameters?: ModelParameter[]; requiresMaxMode?: boolean; requestedMaxMode?: boolean }>> {
     const lookup = new Map<string, Record<string, { modelId: string; parameters?: ModelParameter[]; requiresMaxMode?: boolean; requestedMaxMode?: boolean }>>();
+    // Also collect routes by deduped base (parseEffort base) so models that
+    // only exist as effort variants (e.g. deepseek-...-max-mode-low/medium/high)
+    // get a base entry for :level switching.
+    const baseRoutes = new Map<string, Record<string, { modelId: string; parameters?: ModelParameter[]; requiresMaxMode?: boolean; requestedMaxMode?: boolean }>>();
     for (const [id, entry] of this.entries) {
       const routes: Record<string, { modelId: string; parameters?: ModelParameter[]; requiresMaxMode?: boolean; requestedMaxMode?: boolean }> = {};
       const add = (effort: string, route: CursorRoute) => {
@@ -276,7 +289,20 @@ export class CursorCatalog {
           const mmId = maxModeSuffix(id);
           if (mmId !== id) lookup.set(mmId, routes);
         }
+        // Collect by deduped base for effort variants without a base entry
+        const parsed = parseEffort(id);
+        if (parsed.level) {
+          const baseKey = parsed.base;
+          const mmBase = entry.defaultRoute.maxMode ? maxModeSuffix(baseKey) : baseKey;
+          let base = baseRoutes.get(mmBase);
+          if (!base) { base = {}; baseRoutes.set(mmBase, base); }
+          Object.assign(base, routes);
+        }
       }
+    }
+    // Merge base routes into lookup (don't overwrite existing entries)
+    for (const [baseKey, routes] of baseRoutes) {
+      if (!lookup.has(baseKey)) lookup.set(baseKey, routes);
     }
     return lookup;
   }
@@ -286,14 +312,6 @@ export class CursorCatalog {
 // suffixes (e.g. cursor-grok-4.5-high, -low, -medium) into a single base
 // model (cursor-grok-4.5) that keeps the thinkingLevelMap for :level switching.
 // Max Mode models get a -mm suffix to disambiguate from effort=max.
-function maxModeSuffix(id: string): string {
-  // Replace -max or -max-mode (Cursor's Max Mode naming) with -mm
-  if (id.endsWith("-max-mode")) return id.slice(0, -9) + "-mm";
-  if (/\-max-mode-/.test(id)) return id.replace(/-max-mode-/g, "-mm-");
-  if (id.endsWith("-max")) return id.slice(0, -4) + "-mm";
-  if (/\-max-/.test(id)) return id.replace(/-max-/g, "-mm-");
-  return id;
-}
 function dedupDefinitions(models: Model<Api>[]): Model<Api>[] {
   const groups = new Map<string, Model<Api>[]>();
   for (const m of models) {
