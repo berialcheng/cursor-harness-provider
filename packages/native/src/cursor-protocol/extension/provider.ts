@@ -2,7 +2,7 @@
  * Provider and OAuth registration for Cursor in Pi AI / Coding Agent.
  */
 
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ProviderConfig } from "@earendil-works/pi-coding-agent";
 import type { OAuthCredentials, OAuthLoginCallbacks } from "@earendil-works/pi-ai";
 import { registerApiProvider } from "@earendil-works/pi-ai/compat";
 import type { CursorParameterizedModel } from "../client/cursor-wire.js";
@@ -235,7 +235,12 @@ export function createProviderManager(
     pi.registerProvider(ProviderConstant.ProviderId, {
       baseUrl: getCursorAgentUrl(),
       api: ProviderConstant.NativeApi,
-      streamSimple,
+      // Pi types ProviderConfig.streamSimple's context as its own normalized
+      // TranscriptContext (prompt/tools carried inside system messages), a
+      // distinct type from the pi-ai Context this protocol stream declares.
+      // normalizeMessagesForCursor already handles the transcript shape at
+      // runtime, so adapt the signature at this registration boundary.
+      streamSimple: streamSimple as unknown as ProviderConfig["streamSimple"],
       models: processed.map(modelConfig),
 
       async refreshModels(refreshContext: {
