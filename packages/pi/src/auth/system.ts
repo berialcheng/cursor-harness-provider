@@ -30,10 +30,28 @@ async function keychain(signal: AbortSignal): Promise<StoredTokens> {
   });
   return { accessToken: await read("cursor-access-token") };
 }
+// node:sqlite is still experimental on the supported Node 22 LTS line; importing it emits
+// an ExperimentalWarning that Node prints straight to stderr, which leaks into the host TUI
+// around the input box. The warning fires synchronously during module evaluation, so
+// intercept emitWarning across the import (a process.on("warning") filter does not suppress
+// it) and forward every other warning.
+let nodeSqliteQuietImport: Promise<typeof import("node:sqlite")> | undefined;
+function importNodeSqliteQuietly(): Promise<typeof import("node:sqlite")> {
+  nodeSqliteQuietImport ??= (async () => {
+    const originalEmitWarning = process.emitWarning;
+    process.emitWarning = ((warning: unknown, ...args: unknown[]) => {
+      const message = typeof warning === "string" ? warning : (warning as Error | undefined)?.message;
+      if (typeof message === "string" && /sqlite/i.test(message) && /experimental/i.test(message)) return;
+      (originalEmitWarning as (...emitArgs: unknown[]) => void)(warning, ...args);
+    }) as typeof process.emitWarning;
+    try { return await import("node:sqlite"); } finally { process.emitWarning = originalEmitWarning; }
+  })();
+  return nodeSqliteQuietImport;
+}
 async function ide(env: NodeJS.ProcessEnv, signal: AbortSignal): Promise<StoredTokens> {
   signal.throwIfAborted();
   let Database: (typeof import("node:sqlite"))["DatabaseSync"];
-  try { Database = (await import("node:sqlite")).DatabaseSync; } catch { return {}; }
+  try { Database = (await importNodeSqliteQuietly()).DatabaseSync; } catch { return {}; }
   const home = homedir();
   const paths = platform() === "darwin" ? [join(home, "Library/Application Support/Cursor/User/globalStorage/state.vscdb")]
     : platform() === "win32" ? (env.APPDATA ? [join(env.APPDATA, "Cursor/User/globalStorage/state.vscdb")] : [])

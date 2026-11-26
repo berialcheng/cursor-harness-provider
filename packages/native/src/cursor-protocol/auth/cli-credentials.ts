@@ -126,10 +126,36 @@ let _databaseSyncCache:
   | null
   | undefined = undefined;
 
+// Node still flags node:sqlite as experimental on the supported Node 22 LTS line, and the
+// import fires an ExperimentalWarning through process.emitWarning whose default printer
+// writes straight to stderr. Inside the host TUI (pi/opencode) that text leaks into the
+// rendered frame — it lands around the input box and incremental redraws never erase
+// it. The warning fires synchronously during module evaluation, so intercepting
+// emitWarning across the import and restoring it right after keeps stderr clean while
+// forwarding every other warning; a process.on("warning") filter does not suppress it.
+let nodeSqliteQuietImport: Promise<typeof import("node:sqlite")> | undefined;
+
+function importNodeSqliteQuietly(): Promise<typeof import("node:sqlite")> {
+  nodeSqliteQuietImport ??= (async () => {
+    const originalEmitWarning = process.emitWarning;
+    process.emitWarning = ((warning: unknown, ...args: unknown[]) => {
+      const message = typeof warning === "string" ? warning : (warning as Error | undefined)?.message;
+      if (typeof message === "string" && /sqlite/i.test(message) && /experimental/i.test(message)) return;
+      (originalEmitWarning as (...emitArgs: unknown[]) => void)(warning, ...args);
+    }) as typeof process.emitWarning;
+    try {
+      return await import("node:sqlite");
+    } finally {
+      process.emitWarning = originalEmitWarning;
+    }
+  })();
+  return nodeSqliteQuietImport;
+}
+
 async function getDatabaseSync() {
   if (_databaseSyncCache !== undefined) return _databaseSyncCache ?? undefined;
   try {
-    const mod = await import("node:sqlite");
+    const mod = await importNodeSqliteQuietly();
     _databaseSyncCache = mod.DatabaseSync as unknown as typeof _databaseSyncCache;
     return _databaseSyncCache ?? undefined;
   } catch {
