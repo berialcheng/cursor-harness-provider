@@ -50,9 +50,11 @@ function rows(value: unknown): Row[] {
     const parameterized = metadata(item.parameterized);
     return [{ id: item.id, name: label(item.name) ? item.name : item.id, reasoning: item.reasoning === true,
       contextWindow: positive(item.contextWindow, 200000), maxTokens: positive(item.maxTokens, 64000),
-      // GetUsableModels alone does not attest images. Require the enriched
-      // AvailableModels metadata, even if an old/untrusted direct row says true.
-      supportsImages: parameterized?.supportsImages === true,
+      // augmentCursorModels (engine.listModels) already merges AvailableModels'
+      // supportsImages into the row, so item.supportsImages is reliable.
+      // For raw GetUsableModels without augmentation, parameterized is the
+      // only source. Accept either.
+      supportsImages: parameterized?.supportsImages === true || item.supportsImages === true,
       ...(item.metadataOnly === true ? { metadataOnly: true } : {}), ...(parameterized ? { parameterized } : {}),
       ...(label(item.requestedModelId) ? { requestedModelId: item.requestedModelId } : {}),
       ...(Array.isArray(item.parameters) ? { parameters: item.parameters as ModelParameter[] } : {}),
