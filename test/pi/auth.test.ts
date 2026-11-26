@@ -141,7 +141,9 @@ describe("OAuth and credential boundaries (fixtures only)", () => {
     const { runtime, engine, auth, oauth, system } = setup([{ type: "native-token-refresh" }], { resolveAuth });
     auth.remember({ access: token, refresh: "fixture-refresh", expires: 4102444800000 });
     const handle = engine.streams[0] as FakeStream;
-    const result = await runtime.streamSimple(model(), context(), { apiKey: token }).result();
+    // sessionId keeps this on the engine-bridge chat path, which is where the
+    // native-token-refresh/binding.refresh auth boundary under test lives.
+    const result = await runtime.streamSimple(model(), context(), { apiKey: token, sessionId: "session-a" }).result();
     expect(result).toMatchObject({ stopReason: "error", errorMessage: expect.stringContaining("/login cursor") });
     if (resolved) expect(result.errorMessage).toMatch(/same rejected/);
     expect(resolveAuth).toHaveBeenCalledOnce(); expect(oauth.refresh).not.toHaveBeenCalled(); expect(system).not.toHaveBeenCalled();
@@ -151,7 +153,8 @@ describe("OAuth and credential boundaries (fixtures only)", () => {
     const changed = jwt("fixture-a", "new"), resolveAuth = vi.fn(async () => changed);
     const { runtime, engine, oauth, system } = setup([{ type: "native-token-refresh" }, { type: "native-token-refresh" }], { resolveAuth });
     const handle = engine.streams[0] as FakeStream;
-    const result = await runtime.streamSimple(model(), context(), { apiKey: token }).result();
+    // Engine-bridge chat path (sessionId) exercises the rejected-token refresh boundary.
+    const result = await runtime.streamSimple(model(), context(), { apiKey: token, sessionId: "session-a" }).result();
     expect(result.errorMessage).toMatch(/same rejected.*\/login cursor/); expect(handle.setAccessToken).toHaveBeenCalledExactlyOnceWith(changed);
     expect(resolveAuth).toHaveBeenCalledTimes(2); expect(oauth.refresh).not.toHaveBeenCalled(); expect(system).not.toHaveBeenCalled(); runtime.shutdown();
   });
@@ -175,7 +178,9 @@ describe("OAuth and credential boundaries (fixtures only)", () => {
     const pending = deferred<string>(), resolveAuth = vi.fn((_signal: AbortSignal) => pending.promise);
     const { runtime, engine, auth, oauth } = setup([{ type: "native-token-refresh" }], { resolveAuth });
     const abort = new AbortController(), handle = engine.streams[0] as FakeStream;
-    const stream = runtime.streamSimple(model(), context(), { apiKey: token, signal: abort.signal }); await tick();
+    // sessionId keeps the pending host resolution on the engine-bridge path
+    // where the auth-wait cancellation under test is exercised.
+    const stream = runtime.streamSimple(model(), context(), { apiKey: token, sessionId: "session-a", signal: abort.signal }); await tick();
     expect(resolveAuth).toHaveBeenCalledOnce(); abort.abort();
     expect((await stream.result()).stopReason).toBe("aborted");
     const b = { access: jwt("fixture-b"), refresh: "b-refresh", expires: 4102444800000 };
@@ -183,7 +188,7 @@ describe("OAuth and credential boundaries (fixtures only)", () => {
     pending.resolve(jwt("fixture-a", "late")); await tick();
     const bNew = jwt("fixture-b", "new"); resolveAuth.mockResolvedValueOnce(bNew);
     const next = new FakeStream([{ type: "native-token-refresh" }, ...textEvents()]); engine.streams.push(next);
-    expect((await runtime.streamSimple(model(), context(), { apiKey: b.access }).result()).stopReason).toBe("stop");
+    expect((await runtime.streamSimple(model(), context(), { apiKey: b.access, sessionId: "session-a" }).result()).stopReason).toBe("stop");
     expect(engine.start.mock.calls.at(-1)![1]).toBe(b.access); expect(next.setAccessToken).toHaveBeenCalledWith(bNew);
     expect(handle.setAccessToken).not.toHaveBeenCalled(); expect(oauth.refresh).not.toHaveBeenCalled(); runtime.shutdown();
   });

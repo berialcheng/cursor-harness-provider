@@ -384,11 +384,14 @@ export class PiRustRuntime {
     }
 
     // Shared auth resolution: resolve compat owner or the runtime's default, then bind.
+    // options.apiKey is the host request boundary credential (Pi's provider
+    // key resolution or explicit key); it must reach bind exactly as in the
+    // chat-mode stream() path, or stateless requests lose their token.
     const resolveBinding = async (signal: AbortSignal) => {
       const access = compat ? await withDeadline(authSignal => compat.resolveAuth(authSignal), { signal, timeoutMs: authTimeout,
         code: "CURSOR_AUTH_TIMEOUT", message: "Cursor canonical authentication timed out" }) : undefined;
       signal.throwIfAborted();
-      const binding = await this.auth.bind(access?.apiKey, this.environment(options.env), signal,
+      const binding = await this.auth.bind(options.apiKey?.trim() || access?.apiKey, this.environment(options.env), signal,
         compat ? async refreshSignal => (await withDeadline(authSignal => compat.resolveAuth(authSignal), { signal: refreshSignal,
           timeoutMs: authTimeout, code: "CURSOR_AUTH_TIMEOUT", message: "Cursor canonical authentication timed out" })).apiKey : this.deps.resolveAuth);
       signal.throwIfAborted();
@@ -462,7 +465,9 @@ export class PiRustRuntime {
         });
         const piStream = streamFn(model, context, {
           ...options,
-          ...(options.toolChoice === undefined ? {} : { toolChoice: options.toolChoice as "auto" | "none" | "required" }),
+          // Newer Pi hosts (peer "*") may pass "required"; cursor-protocol keeps
+          // receiving whatever the host selected, unfiltered by the pinned types.
+          ...(options.toolChoice === undefined ? {} : { toolChoice: options.toolChoice as never }),
         });
         for await (const ev of piStream) {
           if (signal.aborted) break;
@@ -474,8 +479,8 @@ export class PiRustRuntime {
         const partial = { role: "assistant" as const, content: [] as never[], api: model.api, provider: model.provider,
           model: model.id, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
             cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-          stopReason: signal?.aborted ? "aborted" as const : "error" as const, errorMessage: message, timestamp: Date.now() } as never;
-        outStream.push({ type: "error" as never, reason: signal?.aborted ? "aborted" : "error", error: partial } as never);
+          stopReason: options.signal?.aborted ? "aborted" as const : "error" as const, errorMessage: message, timestamp: Date.now() } as never;
+        outStream.push({ type: "error" as never, reason: options.signal?.aborted ? "aborted" : "error", error: partial } as never);
         outStream.end(partial);
       } finally {
         try { destroyAllIdleBridges(); } catch {}

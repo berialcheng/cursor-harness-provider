@@ -1,8 +1,19 @@
 import { afterEach, expect, it, vi } from "vitest";
-import plugin from "../../packages/opencode/src/plugin.js";
+import plugin, { directCatalogModels } from "../../packages/opencode/src/plugin.js";
+import { FALLBACK_MODELS } from "@cursor-harness-provider/native";
 
 const native = vi.hoisted(() => ({ listModels: vi.fn(), shutdown: vi.fn() }));
-vi.mock("@cursor-harness-provider/native", () => ({ createRustEngine: () => native, shutdownRustEngines: () => {} }));
+// The plugin imports createCursorAuthClient/processModels/FALLBACK_MODELS from the
+// native package as well; keep those real and only fake the engine lifecycle.
+vi.mock("@cursor-harness-provider/native", async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  createRustEngine: () => native,
+  shutdownRustEngines: () => {},
+}));
+// Discovery failures fall back to the bundled catalog (auto first), matching
+// autoInventory() in plugin.ts: [auto, ...deduped FALLBACK_MODELS minus auto].
+const fallbackInventoryIds = ["auto", ...directCatalogModels(FALLBACK_MODELS as Parameters<typeof directCatalogModels>[0])
+  .filter(model => model.id !== "auto").map(model => model.id)];
 const cleanups: Array<() => void | Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); vi.unstubAllEnvs(); vi.restoreAllMocks(); native.listModels.mockReset(); });
 function deferred<T>() { let resolve!: (value: T) => void, reject!: (error: unknown) => void; const promise = new Promise<T>((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; }
@@ -37,22 +48,22 @@ it("resets A model IDs/images on B discovery 503, logout, and same-account failu
   native.listModels.mockResolvedValueOnce(catalog("A_ONLY")).mockRejectedValueOnce(new Error("503 fixture-secret-B"));
   const f = await fixture(); await vi.waitFor(() => expect(f.ids).toContain("A_ONLY"));
   f.switch("B"); await vi.waitFor(() => expect(native.listModels).toHaveBeenCalledTimes(2));
-  expect(f.ids).toEqual(["auto"]); expect(f.inventory.models[0].capabilities.input).toEqual(["text"]);
+  expect(f.ids).toEqual(fallbackInventoryIds); expect(f.inventory.models[0].capabilities.input).toEqual(["text", "image"]);
   expect(f.resolves).toEqual(["A", "B"]); // no fallback harvesting A after B rejection
   native.listModels.mockResolvedValueOnce(catalog("B_ONLY")); f.push("credential.updated");
   await vi.waitFor(() => expect(f.ids).toContain("B_ONLY"));
   native.listModels.mockRejectedValueOnce(new Error("fixture-secret-B")); f.push("credential.updated");
-  await vi.waitFor(() => expect(native.listModels).toHaveBeenCalledTimes(4)); expect(f.ids).toEqual(["auto"]);
+  await vi.waitFor(() => expect(native.listModels).toHaveBeenCalledTimes(4)); expect(f.ids).toEqual(fallbackInventoryIds);
   native.listModels.mockResolvedValueOnce(catalog("B_ONLY")); f.push("credential.updated");
   await vi.waitFor(() => expect(f.ids).toContain("B_ONLY"));
-  f.switch(undefined); await vi.waitFor(() => expect(f.ids).toEqual(["auto"]));
+  f.switch(undefined); await vi.waitFor(() => expect(f.ids).toEqual(fallbackInventoryIds));
   expect(native.listModels).toHaveBeenCalledTimes(5); expect(JSON.stringify(f.inventory)).not.toContain("fixture-secret"); expect(log).not.toHaveBeenCalled();
 });
 it("rejects late A success after B failure, and a late A failure cannot erase B success", async () => {
   const a = deferred<string>(); native.listModels.mockReturnValueOnce(a.promise).mockRejectedValueOnce(new Error("503"));
   const f = await fixture(); await vi.waitFor(() => expect(native.listModels).toHaveBeenCalledTimes(1));
   f.switch("B"); await vi.waitFor(() => expect(native.listModels).toHaveBeenCalledTimes(2)); a.resolve(catalog("A_ONLY"));
-  await new Promise(resolve => setTimeout(resolve, 0)); expect(f.ids).toEqual(["auto"]);
+  await new Promise(resolve => setTimeout(resolve, 0)); expect(f.ids).toEqual(fallbackInventoryIds);
   const late = deferred<string>(); native.listModels.mockReturnValueOnce(late.promise).mockResolvedValueOnce(catalog("B_ONLY"));
   f.switch("A"); await vi.waitFor(() => expect(native.listModels).toHaveBeenCalledTimes(3));
   f.switch("B"); await vi.waitFor(() => expect(f.ids).toContain("B_ONLY")); late.reject(new Error("A rejected"));
@@ -62,6 +73,6 @@ it("does not publish late discovery after disposal and keeps discovery optional"
   const pending = deferred<string>(); native.listModels.mockReturnValueOnce(pending.promise);
   const f = await fixture(); await vi.waitFor(() => expect(native.listModels).toHaveBeenCalledTimes(1));
   await f.dispose?.(); const before = f.reload.mock.calls.length; pending.resolve(catalog("LATE"));
-  await new Promise(resolve => setTimeout(resolve, 0)); expect(f.reload).toHaveBeenCalledTimes(before); expect(f.ids).toEqual(["auto"]);
+  await new Promise(resolve => setTimeout(resolve, 0)); expect(f.reload).toHaveBeenCalledTimes(before); expect(f.ids).toEqual(fallbackInventoryIds);
   await fixture(false); expect(native.listModels).toHaveBeenCalledTimes(1);
 });
