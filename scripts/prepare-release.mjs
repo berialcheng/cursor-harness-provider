@@ -1,6 +1,6 @@
 /** Offline version preparation; the tagged publish.yml workflow owns all npm writes. */
 import { execFileSync } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { lstatSync, mkdtempSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -11,14 +11,11 @@ const remote = "https://github.com/" + repository + ".git";
 const initialSource = "fb6089e011b40f89c65bf66a4afcb43791040919";
 const defaultRoot = fileURLToPath(new URL("../", import.meta.url));
 const nativeName = "@cursor-harness-provider/native";
-const bindingPaths = ["Cargo.lock", "Cargo.toml", "crates/cursor-core/Cargo.toml", "crates/cursor-node/Cargo.toml"];
 export const versionFiles = Object.freeze([
   "package.json", "packages/native/package.json", "packages/pi/package.json", "packages/opencode/package.json",
-  "package-lock.json", "Cargo.toml", "crates/cursor-node/Cargo.toml", "Cargo.lock",
-  "licenses/locked-target-dependencies.json", "CHANGELOG.md",
+  "package-lock.json", "CHANGELOG.md",
 ]);
-const inputFiles = [...versionFiles, "crates/cursor-core/Cargo.toml", "release.config.json"];
-const hash = value => createHash("sha256").update(value).digest("hex");
+const inputFiles = [...versionFiles];
 const oid = value => /^[a-f0-9]{40}$/.test(value);
 const refused = () => ({ schemaVersion: 1, outcome: "refused" });
 export class PrepareReleaseError extends Error {
@@ -63,8 +60,8 @@ export function isDistributablePath(path) {
   if (/^(?:licenses|vendor)\//.test(path) || /(?:^|\/)(?:LICENSE|COPYING|NOTICE|THIRD_PARTY_NOTICES)(?:[.\-]|$)/i.test(path)) return true;
   if (/(?:^|\/)(?:docs?|tests?|__tests__|fixtures|__snapshots__)\//i.test(path) ||
       /\.(?:md|mdx|rst)$/i.test(path) || /\.(?:test|spec)\.[^/]+$/.test(path)) return false;
-  return /^(?:crates|packages)\//.test(path) ||
-    /^(?:Cargo\.(?:toml|lock)|package(?:-lock)?\.json|npm-shrinkwrap\.json|rust-toolchain(?:\.toml)?|release\.config\.json|\.npmignore)$/.test(path) ||
+  return /^packages\//.test(path) ||
+    /^(?:package(?:-lock)?\.json|npm-shrinkwrap\.json|release\.config\.json|\.npmignore)$/.test(path) ||
     (/^scripts\/[^/]+\.mjs$/.test(path) && !/^scripts\/(?:test-|lint-)/.test(path));
 }
 
@@ -146,48 +143,6 @@ function replaceRanges(source, edits) {
   }
   return result;
 }
-function unique(source, pattern, label) {
-  const matches = [...source.matchAll(pattern)];
-  requireThat(matches.length === 1, "Unsupported or ambiguous " + label);
-  return matches[0];
-}
-function tomlSection(source, name) {
-  const header = unique(source, new RegExp("^\\[" + name.replaceAll(".", "\\.") + "\\][ \\t]*\\r?$", "gm"), name + " table");
-  const start = header.index + header[0].length;
-  const tail = source.slice(start), next = tail.search(/^\[/m);
-  return { start, text: next < 0 ? tail : tail.slice(0, next) };
-}
-function changeTomlVersion(source, section, current, next) {
-  const part = tomlSection(source, section);
-  const match = unique(part.text, /^version[ \t]*=[ \t]*"([^"\r\n]+)"[ \t]*\r?$/gm, section + " version");
-  requireThat(match[1] === current, "Cargo workspace version differs from the unified version");
-  const start = part.start + match.index + match[0].indexOf('"') + 1;
-  return replaceRanges(source, [{ start, end: start + current.length, replacement: next }]);
-}
-function changeCargoLock(source, current, next) {
-  const blocks = [...source.matchAll(/^\[\[package\]\][\s\S]*?(?=^\[\[package\]\]|$(?![\s\S]))/gm)];
-  requireThat(blocks.length > 2, "Cargo.lock must contain local and third-party package records");
-  const edits = [], localNames = new Set();
-  for (const block of blocks) {
-    const name = unique(block[0], /^name = "([^"\r\n]+)"\r?$/gm, "Cargo.lock package name")[1];
-    if (["cursor-core", "cursor-node"].includes(name)) {
-      requireThat(!localNames.has(name) && !/^(?:source|checksum)[ \t]*=/m.test(block[0]), "Invalid local Cargo.lock package");
-      localNames.add(name);
-      const version = unique(block[0], /^version = "([^"\r\n]+)"\r?$/gm, "local Cargo.lock version");
-      requireThat(version[1] === current, "Local Cargo.lock version differs from the unified version");
-      const start = block.index + version.index + version[0].indexOf('"') + 1;
-      edits.push({ start, end: start + current.length, replacement: next });
-    } else requireThat(/^source = ".+"\r?$/m.test(block[0]), "Unexpected additional local Cargo.lock package");
-  }
-  requireThat(localNames.size === 2, "Both local Cargo.lock records are required");
-  const result = replaceRanges(source, edits);
-  // Compare every third-party record as bytes, not parsed/re-serialized TOML.
-  const thirdParty = text => [...text.matchAll(/^\[\[package\]\][\s\S]*?(?=^\[\[package\]\]|$(?![\s\S]))/gm)]
-    .filter(block => !/^name = "cursor-(?:core|node)"\r?$/m.test(block[0])).map(block => block[0]).join("");
-  requireThat(thirdParty(source) === thirdParty(result), "Third-party Cargo.lock records changed during version preparation");
-  return result;
-}
-
 /** Pure, all-inputs-first plan. Inputs/outputs are Maps of relative paths to UTF-8 text. */
 export function planVersionFiles(inputs, { current, version, commits = [] }) {
   const before = versionParts(current), after = versionParts(version);
@@ -219,40 +174,6 @@ export function planVersionFiles(inputs, { current, version, commits = [] }) {
   requireThat(masked(npm, npmChanges, current) === masked(jsonDocument(npmResult), npmChanges, version),
     "Third-party npm lock records changed during version preparation");
   plan.set("package-lock.json", npmResult);
-  const cargo = get("Cargo.toml");
-  requireThat(/members\s*=\s*\[\s*"crates\/cursor-core"\s*,\s*"crates\/cursor-node"\s*\]/.test(tomlSection(cargo, "workspace").text),
-    "The two-member Cargo workspace is required");
-  plan.set("Cargo.toml", changeTomlVersion(cargo, "workspace.package", current, version));
-  for (const kind of ["core", "node"]) {
-    const manifest = get("crates/cursor-" + kind + "/Cargo.toml");
-    requireThat(new RegExp('^name = "cursor-' + kind + '"$', "m").test(tomlSection(manifest, "package").text) &&
-      /^version\.workspace\s*=\s*true\s*$/m.test(tomlSection(manifest, "package").text), "Local crates must inherit the workspace version");
-  }
-  const node = get("crates/cursor-node/Cargo.toml"), dependencies = tomlSection(node, "dependencies");
-  const internal = unique(dependencies.text,
-    /^cursor-core[ \t]*=[ \t]*\{[ \t]*path[ \t]*=[ \t]*"\.\.\/cursor-core",[ \t]*version[ \t]*=[ \t]*"=([^"\r\n]+)"[ \t]*\}[ \t]*\r?$/gm, "exact internal Cargo dependency");
-  requireThat(internal[1] === current, "The internal Cargo dependency must exactly match the unified version");
-  const internalStart = dependencies.start + internal.index + internal[0].lastIndexOf('"=') + 2;
-  plan.set("crates/cursor-node/Cargo.toml", replaceRanges(node, [{ start: internalStart, end: internalStart + current.length, replacement: version }]));
-  plan.set("Cargo.lock", changeCargoLock(get("Cargo.lock"), current, version));
-  const reference = jsonDocument(get("licenses/locked-target-dependencies.json"));
-  requireThat(reference.value.schemaVersion === 1 && JSON.stringify(Object.keys(reference.value.sourceBinding || {}).sort()) === JSON.stringify(bindingPaths),
-    "Unexpected locked dependency sourceBinding paths");
-  const policy = JSON.parse(get("release.config.json"));
-  const targets = policy.platforms?.map(platform => platform.target);
-  requireThat(policy.repository === repository && Array.isArray(targets) && targets.length > 0 && new Set(targets).size === targets.length &&
-    JSON.stringify([...targets].sort()) === JSON.stringify(Object.keys(reference.value.targets || {}).sort()) &&
-    targets.every(target => Array.isArray(reference.value.targets[target]) && reference.value.targets[target].length > 0),
-  "Locked dependency targets must exactly cover the supported release targets");
-  const bindings = bindingPaths.map(path => {
-    requireThat(reference.value.sourceBinding[path] === hash(get(path)), "Stale locked dependency sourceBinding; review/regenerate it before preparation");
-    return [["sourceBinding", path], hash(get(path)), hash(plan.get(path) || get(path))];
-  });
-  const referenceResult = changeJson(reference, bindings);
-  const hideBindings = (document, offset) => changeJson(document, bindings.map(binding => [binding[0], binding[offset], "__source_hash__"]));
-  requireThat(hideBindings(reference, 1) === hideBindings(jsonDocument(referenceResult), 2),
-    "Locked third-party records/targets changed during source rebinding");
-  plan.set("licenses/locked-target-dependencies.json", referenceResult);
   const changelog = get("CHANGELOG.md");
   requireThat(changelog.startsWith("# Changelog\n\n") && /^## ([^\r\n]+)\r?$/m.exec(changelog)?.[1] === current &&
     !changelog.includes("\n## " + version + "\n"), "Unsupported, drifted or duplicate changelog version");

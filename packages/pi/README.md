@@ -1,6 +1,6 @@
 # @cursor-harness-provider/pi
 
-Unofficial Cursor model access for Pi, backed by the shared Rust runtime.
+Unofficial Cursor model access for Pi, backed by the shared cursor-harness runtime.
 
 Only after explicit installation approval, for a published version:
 ```sh
@@ -9,7 +9,7 @@ pi install npm:@cursor-harness-provider/pi
 
 Do not load this provider alongside another Cursor provider. Restart/reload when idle, select cursor/auto, and use /login cursor for authentication. Credentials and tool permissions remain owned by Pi; never place a token in this package.
 
-Historical operational qualification on 2026-11-10 passed 126 Rust / 512 JS-host tests across the project, with then-current offline-installed Pi1.4.0/1.5.1 flows and 121 SDK1.5.1 injected-engine ownership/lifecycle tests. Fresh 2026-11-20 local qualification passed 146 Rust / 515 JS-host tests plus packed 6+1 cases; the older SDK1.5.1 run is not a fresh qualification of these exact bytes. No fresh remote three-target, minimum-OS or live Cursor certification is implied. Native platform support follows the manifest. Discovery exposes explicit image and advertised parameter/Max variants; reasoning `max` is not Max Mode. Pi owns public catalog snapshots and normal OAuth rotation.
+Historical operational qualification on 2026-11-10 passed 126 Rust / 512 JS-host tests across the project, with then-current offline-installed Pi1.4.0/1.5.1 flows and 121 SDK1.5.1 injected-engine ownership/lifecycle tests. Fresh 2026-11-20 local qualification passed 146 Rust / 515 JS-host tests plus packed 6+1 cases; the older SDK1.5.1 run is not a fresh qualification of these exact bytes. No fresh remote three-target, minimum-OS or live Cursor certification is implied. Platform support follows the release gates. Discovery exposes explicit image and advertised parameter/Max variants; reasoning `max` is not Max Mode. Pi owns public catalog snapshots and normal OAuth rotation.
 
 Inline attachments and host-gated image tool results are supported for advertised models; plain screenshot/file paths are never opened automatically. BTW-style child tool continuations, tree navigation, manual compaction and restart have local mock-backed host coverage, not a live Cursor certification. Uncertain actions still fail closed. CLI/IDE reuse is access-only; renew externally or use browser login. Caller-supplied HTTP headers and `onResponse` remain unsupported (also absent in the pinned old provider).
 

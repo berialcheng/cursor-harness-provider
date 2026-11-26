@@ -273,6 +273,8 @@ export interface CursorNativeStreamConfig {
 
 export type CursorNativeStreamOptions = SimpleStreamOptions & {
   toolChoice?: unknown;
+  /** Absolute workspace directory for conversationState.previousWorkspaceUris; defaults to process.cwd(). */
+  workspacePath?: string;
 };
 
 export type NativeBlockKind = "text" | "thinking";

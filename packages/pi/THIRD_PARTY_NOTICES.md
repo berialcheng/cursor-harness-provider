@@ -2,8 +2,8 @@
 
 The project's MIT license is included in `LICENSE`. An unchanged copy of the
 upstream license is also included in `licenses/pi-cursor/LICENSE`.
-Pi SDKs remain external host-provided peers. Rust dependency notices are supplied
-with the separate native dependency package.
+Pi SDKs remain external host-provided peers. The runtime is pure JavaScript; there
+is no native binary dependency inventory.
 
 ## pi-cursor
 

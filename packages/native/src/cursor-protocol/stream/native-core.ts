@@ -541,6 +541,7 @@ async function handleCursorNativeRequest(
         maxMode,
         cursorModelParameters: body.cursor_model_parameters,
         mcpTools,
+        workspacePath: options?.workspacePath,
       });
       payload.mcpTools = mcpTools;
       startNativeStreamWithIdleRetries({
@@ -606,6 +607,7 @@ async function handleCursorNativeRequest(
         maxMode,
         cursorModelParameters: body.cursor_model_parameters,
         mcpTools,
+        workspacePath: options?.workspacePath,
       });
       payload.mcpTools = mcpTools;
       if (recoveryStored) recoveryStored.lastAccessMs = Date.now();
@@ -709,6 +711,7 @@ async function handleCursorNativeRequest(
     mcpTools,
     userImages: effectiveUserImages,
     refreshSystemPrompt,
+    workspacePath: options?.workspacePath,
   });
   stored.systemPromptHash = systemPromptHash;
   payload.mcpTools = mcpTools;
@@ -1783,6 +1786,7 @@ function handleNativeToolResultResume(
           maxMode,
           cursorModelParameters,
           mcpTools,
+          workspacePath: options?.workspacePath,
         });
         payload.mcpTools = mcpTools;
         if (stored) stored.lastAccessMs = Date.now();

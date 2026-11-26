@@ -216,7 +216,7 @@ export async function publishRelease({ projectRoot = defaultRoot, bundleDirector
     } catch { throw new PublishReleaseError("Release bundle verification failed; no publication attempted"); }
     if (bundle?.version !== version || bundle.identity?.localOnly !== false || bundle.identity.commit !== env.GITHUB_SHA ||
         bundle.identity.runId !== env.GITHUB_RUN_ID || bundle.identity.runAttempt !== env.GITHUB_RUN_ATTEMPT ||
-        ![bundle.identity.npmLockSha256, bundle.identity.cargoLockSha256].every(hash => /^[a-f0-9]{64}$/.test(hash || "")) ||
+        ![bundle.identity.npmLockSha256].every(hash => /^[a-f0-9]{64}$/.test(hash || "")) ||
         !Array.isArray(bundle.packages) || bundle.packages.length !== 3) throw new PublishReleaseError("Verified bundle must belong to the current release commit/run/attempt/locks");
     const packages = kinds.map(kind => {
       const items = bundle.packages.filter(item => item.kind === kind), item = items[0];
@@ -226,7 +226,6 @@ export async function publishRelease({ projectRoot = defaultRoot, bundleDirector
     });
     audit = { ...audit, repository, version, bundleIdentity: {
       commit: env.GITHUB_SHA, runId: env.GITHUB_RUN_ID, runAttempt: env.GITHUB_RUN_ATTEMPT,
-      npmLockSha256: bundle.identity.npmLockSha256, cargoLockSha256: bundle.identity.cargoLockSha256,
     }, packages };
     const unchanged = () => {
       try {

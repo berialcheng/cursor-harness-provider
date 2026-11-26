@@ -32,15 +32,10 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: External Cargo metadata directory
-        run: echo "CARGO_TARGET_DIR=$RUNNER_TEMP/cursor-release-source-target" >> "$GITHUB_ENV"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: "22.22.0"
           package-manager-cache: false
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
-        with:
-          toolchain: 1.99.1
       - name: Validate source versions, main ancestry and coordinator tag trace
         env:
           RELEASE_VERSION: ${{ inputs.version }}
@@ -53,7 +48,6 @@ jobs:
           import { execFileSync } from 'node:child_process';
           import { releaseSource, sourceIdentity } from './scripts/release.mjs';
           import { versionFiles } from './scripts/prepare-release.mjs';
-          import { checkRustWorkspace } from './scripts/rust-env.mjs';
           const env = process.env, version = env.RELEASE_VERSION;
           assert(/^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)$/.test(version));
           assert(version.split('.').every(part => Number.isSafeInteger(Number(part))));
@@ -75,7 +69,6 @@ jobs:
             git(['diff', '--quiet', env.WORKFLOW_COMMIT, env.GITHUB_SHA, '--', '.github/workflows/publish.yml']);
           }
           assert.equal(releaseSource(process.cwd()).version, version);
-          assert.equal(checkRustWorkspace().version, version);
           assert.equal(sourceIdentity(process.cwd()).commit, env.GITHUB_SHA);
           git(['merge-base', '--is-ancestor', 'HEAD', 'refs/remotes/origin/main']);
           if (env.GITHUB_REF === 'refs/heads/main') {
@@ -128,38 +121,27 @@ jobs:
     env:
       OPENCODE_CURSOR_REQUIRE_HOST: "1"
       CURSOR_NATIVE_REQUIRE_PI: "1"
-      EXPECTED_TARGET: ${{ matrix.target }}
       EXPECTED_PLATFORM: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: External Cargo directory and minimum macOS
-        run: |
-          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/cursor-release-target" >> "$GITHUB_ENV"
-          if [ "$RUNNER_OS" = macOS ]; then echo "MACOSX_DEPLOYMENT_TARGET=15.0" >> "$GITHUB_ENV"; fi
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: "22.22.0"
           cache: npm
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
-        with:
-          toolchain: 1.99.1
-          components: rustfmt, clippy
-      - name: Require matching native host
-        run: |
-          test "$(rustc -vV | awk '/^host:/ {print $2}')" = "$EXPECTED_TARGET"
-          node --input-type=module -e 'const p=process.platform==="linux"?"linux-"+process.arch+"-gnu":process.platform+"-"+process.arch;if(p!==process.env.EXPECTED_PLATFORM)throw Error("Wrong native runner architecture")'
+      - name: Require matching runner platform
+        run: node --input-type=module -e 'const p=process.platform==="linux"?"linux-"+process.arch+"-gnu":process.platform+"-"+process.arch;if(p!==process.env.EXPECTED_PLATFORM)throw Error("Wrong native runner architecture")'
       - run: npm ci --ignore-scripts --legacy-peer-deps
       - name: Install pinned OpenCode host
         run: |
           npm install --global --legacy-peer-deps @opencode/cli@2.2.5
           opencode --version
-      # exportPart below tests the exact single-target archives; do not duplicate it.
+      # exportPart below tests the exact single-platform archives; do not duplicate it.
       - run: npm run check:release
       - run: npm run audit:source
-      - name: Export tested single-target tarballs
+      - name: Export tested single-platform tarballs
         run: npm run release:export -- --output "$RUNNER_TEMP/part"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
@@ -216,7 +198,6 @@ jobs:
     env:
       OPENCODE_CURSOR_REQUIRE_HOST: "1"
       CURSOR_NATIVE_REQUIRE_PI: "1"
-      EXPECTED_TARGET: ${{ matrix.target }}
       EXPECTED_PLATFORM: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6

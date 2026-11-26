@@ -79,7 +79,7 @@ export function runPackagePreflight({ projectRoot = defaultRoot, archivesDirecto
     const nativeName = JSON.parse(readNotice(join(projectRoot, "packages/native"), "package.json")).name;
     const output = execFileSync(process.execPath, ["--input-type=module", "--eval",
       "const n=await import(" + JSON.stringify(nativeName) + ");const e=n.createRustEngine();e.shutdown();console.log(n.nativeVersion());"], {
-      cwd: consumer, env: { ...npm.env, PATH: "", CARGO: "/unavailable/cargo", RUSTC: "/unavailable/rustc" },
+      cwd: consumer, env: { ...npm.env, PATH: "" },
       encoding: "utf8", timeout: 15000,
     }).trim();
     const version = JSON.parse(readNotice(projectRoot, "package.json")).version;
@@ -105,7 +105,6 @@ export function runPackagePreflight({ projectRoot = defaultRoot, archivesDirecto
       OPENCODE_CURSOR_REQUIRE_HOST: "1", CURSOR_NATIVE_REQUIRE_PI: "1",
       CURSOR_PACKED_OPENCODE_DIRECTORY: installed("opencode"),
       CURSOR_PACKED_PI_EXTENSION: join(installed("pi"), "dist/extension.ts"),
-      CARGO_TARGET_DIR: join(temporary, "unused-cargo-target"), RUSTUP_AUTO_INSTALL: "0",
     };
     const hostOutput = execFileSync(process.execPath, [join(projectRoot, "node_modules/vitest/vitest.mjs"), "run",
       "test/opencode/opencode.test.ts", "test/pi/host.test.ts"],
@@ -118,7 +117,7 @@ export function runPackagePreflight({ projectRoot = defaultRoot, archivesDirecto
       { cwd: projectRoot, env: hostEnv, encoding: "utf8", timeout: 300000, maxBuffer: 8 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
     if (!/1 passed/.test(capabilityOutput) || /\bskipped\b/.test(capabilityOutput)) throw new Error("Packed Pi catalog/restart/image/Max flow did not pass");
     const report = { packages: summaries, offlineInstall: true, lifecycleScriptsDisabled: true,
-      nativeLoadWithoutToolchain: output, isolatedTypeConsumer: true,
+      packedEngineLoad: output, isolatedTypeConsumer: true,
       packedHostCases: 6, packedPiCapabilityCases: 1, peerSDKs: "external provisioned host peers; not bundled" };
     if (outputDirectory) {
       if (lstatSync(outputDirectory, { throwIfNoEntry: false })) throw new Error("Refusing to overwrite package output directory");

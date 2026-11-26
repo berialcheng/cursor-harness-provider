@@ -451,6 +451,8 @@ export interface BuildCursorRequestOptions {
   maxMode?: boolean;
   /** Re-publish the system prompt onto a checkpoint whose recorded prompt is stale. */
   refreshSystemPrompt?: boolean;
+  /** Absolute workspace directory; defaults to process.cwd(). */
+  workspacePath?: string;
 }
 
 export function normalizeImageInput(image: BuildCursorRequestImageInput): ParsedImageContent {
@@ -488,6 +490,7 @@ export function buildCursorRequest(
   mcpTools: McpToolDefinition[] = [],
   userImages: ParsedImageContent[] = [],
   refreshSystemPrompt = false,
+  workspacePath = "",
 ): CursorRequestPayload {
   if (typeof modelOrOptions !== "string") {
     const normalizedTurns = (modelOrOptions.turns ?? []).map(normalizeTurnInput);
@@ -513,6 +516,7 @@ export function buildCursorRequest(
       modelOrOptions.mcpTools ?? [],
       currentImages,
       modelOrOptions.refreshSystemPrompt ?? false,
+      modelOrOptions.workspacePath ?? "",
     );
   }
 
@@ -529,6 +533,7 @@ export function buildCursorRequest(
     mcpTools,
     userImages,
     refreshSystemPrompt,
+    workspacePath,
   );
 }
 
@@ -546,6 +551,7 @@ export function buildCursorRequestFromParts(
   mcpTools: McpToolDefinition[] = [],
   userImages: ParsedImageContent[] = [],
   refreshSystemPrompt = false,
+  workspacePath = "",
 ): CursorRequestPayload {
   debugLog("cursor_request.build.start", {
     modelId,
@@ -616,7 +622,7 @@ export function buildCursorRequestFromParts(
       turns: turnBlobIds,
       todos: [],
       pendingToolCalls: [],
-      previousWorkspaceUris: [pathToFileURL(process.cwd()).href],
+      previousWorkspaceUris: [pathToFileURL(workspacePath || process.cwd()).href],
       mode: 1,
       fileStates: {},
       fileStatesV2: {},

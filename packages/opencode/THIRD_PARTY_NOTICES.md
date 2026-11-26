@@ -11,5 +11,5 @@ The original copyright and full license are included in `licenses/pi-cursor/LICE
 The authentication lineage also credits Ephraim Duncan's opencode-cursor upstream.
 
 The JavaScript protocol/inference reference implementation is not bundled.
-Rust dependency notices are supplied with the separate native dependency package.
+The runtime is pure JavaScript; there is no native binary dependency inventory.
 The OpenCode SDK is used only for development types, not bundled runtime code.

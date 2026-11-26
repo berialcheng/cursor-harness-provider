@@ -1,53 +1,18 @@
 /** Assemble self-contained package notices. No registry access or license rewriting. */
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { platformForTarget } from "./build-rust.mjs";
-import { assertLockedNotices, readNotice, safeParts, sha256 } from "./license-inputs.mjs";
-export { classifyDependencies, normalDependencyIds, readNotice, sha256 } from "./license-inputs.mjs";
+import { readNotice, sha256 } from "./license-inputs.mjs";
+export { readNotice, sha256 } from "./license-inputs.mjs";
 
 export const packageKinds = ["native", "pi", "opencode"];
 const generator = "cursor-harness-provider/package-licenses-v1";
-export function validateInventory(inventory) {
-  if (!inventory.target || !Array.isArray(inventory.dependencies) || !inventory.dependencies.length) throw new Error("Invalid Rust license inventory");
-  const gaps = [];
-  for (const dep of inventory.dependencies) {
-    if (!dep.name || !dep.version || !dep.license || !Array.isArray(dep.notices) ||
-        !["normal", "build-or-test", "inactive"].includes(dep.dependencyScope)) throw new Error("Unclassified Rust dependency: " + dep.name);
-    for (const path of dep.notices) safeParts(path);
-    if (!dep.notices.length) {
-      // An explicit exception for the known non-distributed protoc build tools,
-      // never for an unknown or normal dependency missing its license text.
-      if (dep.dependencyScope !== "build-or-test" || !/^protoc-bin-vendored(?:-[a-z0-9_]+(?:-[a-z0-9_]+)*)?$/.test(dep.name)) {
-        throw new Error("Missing third-party license text: " + dep.name + "@" + dep.version);
-      }
-      gaps.push(dep.name + "@" + dep.version);
-    }
-  }
-  return gaps.sort();
-}
 
 export function preparePackageLicenses(projectRoot) {
   const project = JSON.parse(readNotice(projectRoot, "package.json"));
   const ownLicense = readNotice(projectRoot, "LICENSE");
   if (project.license !== "MIT" || !ownLicense.toString().startsWith("MIT License")) throw new Error("Review changed project license");
   const upstreamLicense = readNotice(projectRoot, "vendor/pi-cursor/LICENSE");
-  const nativeManifest = JSON.parse(readNotice(projectRoot, "packages/native/native/manifest.json"));
-  const inventoryBytes = readNotice(projectRoot, "licenses/rust-dependencies.json");
-  const inventory = JSON.parse(inventoryBytes);
-  const knownBuildToolGaps = validateInventory(inventory);
-  assertLockedNotices(projectRoot, inventory.target, inventory.dependencies, join(projectRoot, "licenses"));
-  const platform = platformForTarget(inventory.target);
-  if (nativeManifest.version !== project.version || !nativeManifest.artifacts?.[platform]) throw new Error("Native/license target or version mismatch");
-  // A future multi-target aggregator must supply merged target-specific inventories.
-  const uncovered = Object.keys(nativeManifest.artifacts).filter(key => key !== platform);
-  if (uncovered.length) throw new Error("Missing target-specific license inventories: " + uncovered.join(", "));
-
-  const rustFiles = new Map([["rust-dependencies.json", inventoryBytes]]);
-  for (const dep of inventory.dependencies) for (const path of dep.notices) rustFiles.set(path, readNotice(join(projectRoot, "licenses"), path));
-  const fallbackBytes = readNotice(projectRoot, "licenses/upstream-notices.json");
-  rustFiles.set("upstream-notices.json", fallbackBytes);
-  for (const fallback of Object.values(JSON.parse(fallbackBytes))) rustFiles.set(fallback.file, readNotice(join(projectRoot, "licenses"), fallback.file));
 
   // Validate all inputs before modifying generated package outputs.
   for (const kind of packageKinds) {
@@ -75,13 +40,14 @@ export function preparePackageLicenses(projectRoot) {
   const result = [];
   for (const kind of packageKinds) {
     const base = join(projectRoot, "packages", kind);
+    // Every package is self-contained: the project license plus the upstream
+    // pi-cursor attribution it adapts. The runtime is pure JS; there are no
+    // native-binary dependency inventories to redistribute.
     const files = new Map([["pi-cursor/LICENSE", upstreamLicense]]);
-    if (kind === "native") for (const [path, bytes] of rustFiles) files.set(path, bytes);
     const distribution = {
       generatedBy: generator, version: project.version,
       projectLicenseSha256: sha256(ownLicense),
       upstreamLicenseSha256: sha256(upstreamLicense),
-      ...(kind === "native" ? { target: inventory.target, platform, knownBuildToolGaps } : {}),
       files: [...files].sort(([a], [b]) => a.localeCompare(b)).map(([path, bytes]) => ({ path, sha256: sha256(bytes) })),
     };
     const temporary = mkdtempSync(join(base, ".package-licenses-"));
@@ -96,7 +62,7 @@ export function preparePackageLicenses(projectRoot) {
       renameSync(temporary, join(base, "licenses"));
       writeFileSync(join(base, "LICENSE"), ownLicense);
     } finally { rmSync(temporary, { recursive: true, force: true }); }
-    result.push({ package: kind, licenseFiles: files.size, ...(kind === "native" ? { target: inventory.target, knownBuildToolGaps } : {}) });
+    result.push({ package: kind, licenseFiles: files.size });
   }
   return result;
 }
@@ -127,20 +93,7 @@ function verifyLicenseTree(directory, distribution, version, own, upstream) {
   if (expected.size) throw new Error("Missing inventoried license files");
   return recorded;
 }
-function verifyTargetInventory(directory, distribution, recorded, projectRoot) {
-  const inventory = JSON.parse(readNotice(directory, "rust-dependencies.json"));
-  const gaps = validateInventory(inventory), platform = platformForTarget(inventory.target);
-  assertLockedNotices(projectRoot, inventory.target, inventory.dependencies, directory);
-  if (distribution.target !== inventory.target || distribution.platform !== platform ||
-      JSON.stringify(distribution.knownBuildToolGaps) !== JSON.stringify(gaps)) throw new Error("Rust inventory coverage mismatch");
-  for (const dep of inventory.dependencies) for (const path of dep.notices) {
-    if (!recorded.has(path)) throw new Error("Uninventoried Rust license: " + path);
-  }
-  const fallbacks = JSON.parse(readNotice(directory, "upstream-notices.json"));
-  for (const fallback of Object.values(fallbacks)) if (!recorded.has(fallback.file)) throw new Error("Missing upstream fallback text");
-  return { target: inventory.target, platform };
-}
-/** Verify extracted tarball contents against the canonical source and inventory. */
+/** Verify extracted tarball contents against the canonical source. */
 export function verifyPackagedLicenses(base, kind, projectRoot) {
   if (!packageKinds.includes(kind)) throw new Error("Unknown package kind");
   const own = readNotice(base, "LICENSE"), upstream = readNotice(base, "licenses/pi-cursor/LICENSE");
@@ -150,27 +103,7 @@ export function verifyPackagedLicenses(base, kind, projectRoot) {
   const directory = join(base, "licenses"), pkg = JSON.parse(readNotice(base, "package.json"));
   const distribution = JSON.parse(readNotice(directory, "distribution.json"));
   const recorded = verifyLicenseTree(directory, distribution, pkg.version, own, upstream);
-  const targets = [];
-  if (kind === "native") {
-    if (distribution.targets !== undefined) {
-      if (!Array.isArray(distribution.targets) || !distribution.targets.length || distribution.target || distribution.platform) throw new Error("Ambiguous target license coverage");
-      for (const entry of distribution.targets) {
-        if (!/^[a-z0-9-]+$/.test(entry.platform) || entry.directory !== "targets/" + entry.platform ||
-            targets.some(target => target.platform === entry.platform)) throw new Error("Invalid target license directory");
-        const subdir = join(directory, entry.directory);
-        const sub = JSON.parse(readNotice(subdir, "distribution.json"));
-        const files = verifyLicenseTree(subdir, sub, pkg.version, own, upstream);
-        const target = verifyTargetInventory(subdir, sub, files, projectRoot);
-        if (target.platform !== entry.platform || target.target !== entry.target) throw new Error("Target license identity mismatch");
-        targets.push(target);
-      }
-    } else targets.push(verifyTargetInventory(directory, distribution, recorded, projectRoot));
-    const binary = JSON.parse(readNotice(base, "native/manifest.json"));
-    const expected = targets.map(target => target.platform).sort();
-    if (binary.version !== pkg.version || JSON.stringify(Object.keys(binary.artifacts).sort()) !== JSON.stringify(expected)) throw new Error("Uncovered native artifact");
-  }
-  return { kind, licenseFiles: recorded.size - 1,
-    ...(kind === "native" ? targets.length === 1 ? { target: targets[0].target } : { targets: targets.map(target => target.target) } : {}) };
+  return { kind, licenseFiles: recorded.size - 1 };
 }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   console.log(JSON.stringify(preparePackageLicenses(fileURLToPath(new URL("../", import.meta.url))), null, 2));

@@ -306,7 +306,6 @@ const sourceBody = inlineBody(sourceStep, [
   "import { execFileSync } from 'node:child_process';",
   "import { releaseSource, sourceIdentity } from './scripts/release.mjs';",
   "import { versionFiles } from './scripts/prepare-release.mjs';",
-  "import { checkRustWorkspace } from './scripts/rust-env.mjs';",
 ]);
 const rawClassifierBody = inlineBody(classifierStep, [
   "import assert from 'node:assert/strict';",
@@ -346,8 +345,7 @@ function syntheticGit(entries: [string[], GitReply][], source = false) {
 // accept changes under a directory. No preparation/source modules are imported.
 const versionFiles = Object.freeze([
   "package.json", "packages/native/package.json", "packages/pi/package.json", "packages/opencode/package.json",
-  "package-lock.json", "Cargo.toml", "crates/cursor-node/Cargo.toml", "Cargo.lock",
-  "licenses/locked-target-dependencies.json", "CHANGELOG.md",
+  "package-lock.json", "CHANGELOG.md",
 ]);
 function sourceFixture(main = false) {
   const ref = main ? "refs/heads/main" : tagRef;
@@ -357,7 +355,7 @@ function sourceFixture(main = false) {
     WORKFLOW_COMMIT: commit, GITHUB_REF: ref, GITHUB_WORKFLOW_REF: `${repository}/.github/workflows/publish.yml@${ref}`,
   };
   const state = {
-    head: commit, sourceVersion: version, rustVersion: version, sourceCommit: commit, tagCommit: commit, tagObject,
+    head: commit, sourceVersion: version, sourceCommit: commit, tagCommit: commit, tagObject,
     tag: `object ${commit}\ntype commit\ntag v${version}\ntagger Synthetic Coordinator <fixture@example.invalid> 1 +0000\n\n` +
       `cursor-harness-provider automated release\n\nRelease-Version: ${version}\nRelease-Source: ${parent}\n` +
       "Release-Publish-Npm: true\nRelease-Run: 123\nRelease-Attempt: 2\nRelease-Nonce: 00000000-0000-4000-8000-000000000001\n",
@@ -376,11 +374,10 @@ function sourceFixture(main = false) {
     [["diff-tree", "--no-commit-id", "--name-only", "--no-renames", "-r", "-z", parent, "HEAD", "--"], () => state.changed],
   ], true);
   const releaseSource = vi.fn((_root: string) => ({ version: state.sourceVersion }));
-  const checkRustWorkspace = vi.fn(() => ({ version: state.rustVersion }));
   const sourceIdentity = vi.fn((_root: string) => ({ commit: state.sourceCommit }));
   const log = vi.fn();
-  const run = () => executeInline(sourceBody, env, { execFileSync: git.execute, releaseSource, sourceIdentity, checkRustWorkspace, versionFiles, console: { log } });
-  return { env, state, git, releaseSource, checkRustWorkspace, sourceIdentity, log, run };
+  const run = () => executeInline(sourceBody, env, { execFileSync: git.execute, releaseSource, sourceIdentity, versionFiles, console: { log } });
+  return { env, state, git, releaseSource, sourceIdentity, log, run };
 }
 type SourceFixture = ReturnType<typeof sourceFixture>;
 const sourceFailures: [string, (f: SourceFixture) => void][] = [
@@ -401,7 +398,6 @@ const sourceFailures: [string, (f: SourceFixture) => void][] = [
   ["workflow loaded from main instead of tag", f => { f.env.GITHUB_WORKFLOW_REF = `${repository}/.github/workflows/publish.yml@refs/heads/main`; }],
   ["wrong checked-out HEAD", f => { f.state.head = otherCommit; }],
   ["source package version mismatch", f => { f.state.sourceVersion = "0.3.2"; }],
-  ["Rust workspace version mismatch", f => { f.state.rustVersion = "0.3.2"; }],
   ["source identity mismatch", f => { f.state.sourceCommit = otherCommit; }],
   ["non-main branch", f => { f.env.GITHUB_REF = "refs/heads/feature"; f.env.GITHUB_WORKFLOW_REF = `${repository}/.github/workflows/publish.yml@${f.env.GITHUB_REF}`; }],
   ["wrong version tag", f => { f.env.GITHUB_REF = "refs/tags/v0.3.2"; f.env.GITHUB_WORKFLOW_REF = `${repository}/.github/workflows/publish.yml@${f.env.GITHUB_REF}`; }],
@@ -437,7 +433,6 @@ describe("publish.yml inline source gate (synthetic boundaries only)", () => {
     expect(f.git.execute).toHaveBeenCalledTimes(2);
     expect(f.releaseSource).toHaveBeenCalledWith("/synthetic/source");
     expect(f.sourceIdentity).toHaveBeenCalledWith("/synthetic/source");
-    expect(f.checkRustWorkspace).toHaveBeenCalledOnce();
     expect(f.log).toHaveBeenCalledWith("Validated source/version/ref and main ancestry: " + commit);
   });
   it("accepts an annotated coordinator tag with exactly the complete version-file changes", async () => {
@@ -472,7 +467,7 @@ describe("publish.yml inline source gate (synthetic boundaries only)", () => {
     if (value === undefined) delete f.env.AUTOMATED_NPM_RELEASES; else f.env.AUTOMATED_NPM_RELEASES = value;
     await expect(f.run()).rejects.toThrow("Automatic publication is disabled");
     expect(f.git.execute).not.toHaveBeenCalled(); expect(f.releaseSource).not.toHaveBeenCalled();
-    expect(f.checkRustWorkspace).not.toHaveBeenCalled(); expect(f.sourceIdentity).not.toHaveBeenCalled();
+    expect(f.sourceIdentity).not.toHaveBeenCalled();
   });
   it.each(["0.03.1", "0.3.1-beta.1", "v0.3.1", "9007199254740992.3.1", ""])("rejects invalid/unsafe version %s", async value => {
     const f = sourceFixture(); f.env.RELEASE_VERSION = value;

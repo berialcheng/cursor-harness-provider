@@ -2,8 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { Plugin, Model, Provider, Integration, Credential } from "@opencode/plugin";
 import { createNativeModel, PROVIDER_ID, PACKAGE_ID, SESSION_HEADER, WORKSPACE_HEADER, REQUEST_KIND_HEADER, type NativeModelOptions } from "./model.js";
 import { createRustEngine } from "@cursor-harness-provider/native";
-import { createCursorAuthClient, type CursorCredentials, getTokenExpiry, FALLBACK_MODELS, processModels, type ProcessedModel } from "@cursor-harness-provider/native";
-interface CursorModel { id: string; name: string; reasoning: boolean; contextWindow: number; maxTokens: number; requestedModelId?: string; parameters?: unknown[]; requiresMaxMode?: boolean; supportsImages?: boolean; metadataOnly?: boolean; }
+import { createCursorAuthClient, type CursorCredentials, getTokenExpiry, FALLBACK_MODELS, processModels, type CursorModel, type ProcessedModel } from "@cursor-harness-provider/native";
 
 const providerID = PROVIDER_ID as Provider.ID;
 const integrationID = PROVIDER_ID as Integration.ID;

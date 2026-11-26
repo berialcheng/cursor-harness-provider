@@ -345,9 +345,9 @@ function dedupDefinitions(models: Model<Api>[]): Model<Api>[] {
       const merged = { ...rep.m.thinkingLevelMap };
       for (const { m, p } of parsed) {
         if (m !== rep.m && m.thinkingLevelMap && p.level) {
-          const piLevel = p.level === "none" ? "off" : p.level;
+          const piLevel = p.level;
           if (merged[piLevel] === null || merged[piLevel] === undefined) {
-            merged[piLevel] = m.thinkingLevelMap[piLevel] ?? (p.level === "none" ? "none" : p.level);
+            merged[piLevel] = m.thinkingLevelMap[piLevel] ?? p.level;
           }
         }
       }

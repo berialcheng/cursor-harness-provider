@@ -1,8 +1,5 @@
 node_modules/
 **/dist/
-**/native/*.node
-**/native/manifest.json
-**/target/
 .env
 .env.*
 .npmrc

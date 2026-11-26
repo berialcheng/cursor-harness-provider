@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 // @ts-expect-error Development tooling is intentionally JavaScript.
@@ -10,16 +10,11 @@ import { preparePackageLicenses, sha256, verifyPackagedLicenses } from "../scrip
 // @ts-expect-error Development tooling is intentionally JavaScript.
 import { aggregateParts, assertIdentity, mergePackageTrees, releaseSource, sourceIdentity, verifyBundle } from "../scripts/release.mjs";
 // @ts-expect-error Development tooling is intentionally JavaScript.
-import { copyTree, extractPackage, isolatedNpm, treeFiles } from "../scripts/pack-utils.mjs";
+import { copyTree, extractPackage, isolatedNpm } from "../scripts/pack-utils.mjs";
 // @ts-expect-error Development tooling is intentionally JavaScript.
-import { checkNative, packPackageArtifact, stagePackageArtifact } from "../scripts/package-artifacts.mjs";
-// @ts-expect-error Development tooling is intentionally JavaScript.
-import { packageArtifact } from "../scripts/build-rust.mjs";
+import { packPackageArtifact, stagePackageArtifact } from "../scripts/package-artifacts.mjs";
 // @ts-expect-error Development tooling is intentionally JavaScript.
 import { runPackagePreflight } from "../scripts/test-packages.mjs";
-
-// @ts-expect-error Development tooling is intentionally JavaScript.
-import { dependencyRecords, lockedSourceBinding } from "../scripts/license-inputs.mjs";
 
 // A test double for VCS metadata only. No real repository is initialized or committed.
 vi.mock("node:child_process", async importOriginal => {
@@ -42,15 +37,8 @@ function fixture() {
   const platforms=[{platform:"darwin-arm64",target:"aarch64-apple-darwin",runner:"macos-15"},{platform:"linux-x64-gnu",target:"x86_64-unknown-linux-gnu",runner:"ubuntu-22.04"}];
   const policy={schemaVersion:1,repository:"berialcheng/cursor-harness-provider",registry:"https://registry.npmjs.org/",packages:names,platforms};
   put("release.config.json",policy);put("package.json",{version,private:true,license:"MIT"});
-  put("package-lock.json",{packages:{}});put("Cargo.lock","fixture lock");
-  put("Cargo.toml",'[workspace.package]\nversion = "0.3.0"\n');
-  put("crates/fixture/Cargo.toml", '[package]\nname = "fixture"\n');
-  const dependency={name:"fixture-lib",version:"1.0.0",source:"registry+https://github.com/rust-lang/crates.io-index",license:"MIT",dependencyScope:"normal",notices:["rust/fixture-lib-1.0.0/LICENSE"]};
-  put("licenses/locked-target-dependencies.json",{schemaVersion:1,sourceBinding:lockedSourceBinding(root),
-    targets:Object.fromEntries(platforms.map(item=>[item.target,dependencyRecords([dependency]).map((dep: { name: string; version: string })=>({...dep,notices:[{path:dependency.notices[0],sha256:sha256(Buffer.from("MIT License\nDependency fixture\n"))}]}))]))});
+  put("package-lock.json",{packages:{}});
   put("LICENSE","MIT License\nProject fixture\n");put("vendor/pi-cursor/LICENSE","MIT License\nUpstream fixture\n");
-  put("licenses/upstream-notices.json",{});
-  put("licenses/rust/fixture-lib-1.0.0/LICENSE","MIT License\nDependency fixture\n");
   for(const kind of ["native","pi","opencode"] as const){
     put("packages/"+kind+"/package.json",{name:names[kind],version,private:false,license:"MIT",
       repository:{type:"git",url:"git+https://github.com/berialcheng/cursor-harness-provider.git",directory:"packages/"+kind},
@@ -68,14 +56,10 @@ function fixture() {
     put("packages/"+kind+"/dist/index.js","export const fixture=true;\n");
     if(kind==="pi")put("packages/pi/dist/extension.ts",'export { default } from "./index.js";\n');
   }
+  preparePackageLicenses(root);
+  // The packages are pure JS and byte-identical on every platform; parts copy them.
   const inputs=[];
   for(const item of platforms){
-    rmSync(join(root,"packages/native/native"),{recursive:true,force:true});
-    const bytes=Buffer.from("native fixture "+item.platform),hash=sha256(bytes),file="cursor_native."+item.platform+"."+hash.slice(0,16)+".node";
-    put("packages/native/native/"+file,bytes);
-    put("packages/native/native/manifest.json",{version,artifacts:{[item.platform]:{file,sha256:hash}}});
-    put("licenses/rust-dependencies.json",{target:item.target,dependencies:[dependency]});
-    preparePackageLicenses(root);
     const packages:Record<string,string>={};
     for(const kind of ["native","pi","opencode"]){const destination=join(base,item.platform,kind);copyTree(join(root,"packages",kind),destination);packages[kind]=destination;}
     inputs.push({...item,packages});
@@ -89,12 +73,10 @@ describe("release preflight aggregation",()=>{
     rmSync(join(f.inputs[0].packages.pi,"dist/extension.ts"));
     expect(()=>stagePackageArtifact({source:f.inputs[0].packages.pi,destination:join(f.base,"missing-shim"),kind:"pi",projectRoot:f.root})).toThrow();
   });
-  it("merges binaries without flattening or dropping target-specific license inventories",()=>{
+  it("merges byte-identical pure-JS packages across platforms without native binaries",()=>{
     const f=fixture();merge(f);
-    const native=join(f.outputDirectory,"native"),manifest=JSON.parse(readFileSync(join(native,"native/manifest.json"),"utf8"));
-    expect(Object.keys(manifest.artifacts).sort()).toEqual(["darwin-arm64","linux-x64-gnu"]);
-    expect(verifyPackagedLicenses(native,"native",f.root).targets).toEqual(["aarch64-apple-darwin","x86_64-unknown-linux-gnu"]);
-    for(const input of f.inputs)expect(existsSync(join(native,"licenses/targets",input.platform,"rust-dependencies.json"))).toBe(true);
+    for(const kind of ["native","pi","opencode"])expect(verifyPackagedLicenses(join(f.outputDirectory,kind),kind,f.root).kind).toBe(kind);
+    expect(existsSync(join(f.outputDirectory,"native","native"))).toBe(false);
   });
   it("packs, hashes and verifies a complete synthetic bundle offline",()=>{
     const f=fixture(),input=join(f.base,"parts"),output=join(f.base,"bundle");
@@ -108,8 +90,8 @@ describe("release preflight aggregation",()=>{
           const bytes=readFileSync(join(directory,result.filename));
           rmSync(join(directory,result.filename));writeFileSync(join(directory,kind+".tgz"),bytes);
         }
-        const evidence={offlineInstall:true,lifecycleScriptsDisabled:true,isolatedTypeConsumer:true,nativeLoadWithoutToolchain:f.version,packedHostCases:6,packedPiCapabilityCases:1,
-          packages:["native","pi","opencode"].map(kind=>({kind,name:f.policy.packages[kind as keyof typeof f.policy.packages],version:f.version,...(kind==="native"?{target:item.target}:{})}))};
+        const evidence={offlineInstall:true,lifecycleScriptsDisabled:true,isolatedTypeConsumer:true,packedEngineLoad:f.version,packedHostCases:6,packedPiCapabilityCases:1,
+          packages:["native","pi","opencode"].map(kind=>({kind,name:f.policy.packages[kind as keyof typeof f.policy.packages],version:f.version}))};
         writeFileSync(join(directory,"preflight.json"),JSON.stringify(evidence));
         const files=Object.fromEntries(["native.tgz","pi.tgz","opencode.tgz","preflight.json"].map(file=>[file,sha256(readFileSync(join(directory,file)))]));
         writeFileSync(join(directory,"part.json"),JSON.stringify({schemaVersion:1,version:f.version,identity,target:item.target,platform:item.platform,files,packages:f.policy.packages}));
@@ -117,14 +99,11 @@ describe("release preflight aggregation",()=>{
       // Current evidence is mandatory; old reports are not silently upgraded.
       const directory=join(input,f.inputs[0].platform),reportPath=join(directory,"preflight.json"),partPath=join(directory,"part.json");
       const report=JSON.parse(readFileSync(reportPath,"utf8")),part=JSON.parse(readFileSync(partPath,"utf8"));
-      for(const value of [undefined,0,2,"1",null]){
-        writeFileSync(reportPath,JSON.stringify({...report,packedPiCapabilityCases:value}));
+      for(const field of ["packedEngineLoad","packedHostCases","packedPiCapabilityCases"])for(const value of [undefined,0,2,"1",null]){
+        writeFileSync(reportPath,JSON.stringify({...report,[field]:value}));
         writeFileSync(partPath,JSON.stringify({...part,files:{...part.files,"preflight.json":sha256(readFileSync(reportPath))}}));
         expect(()=>aggregateParts({projectRoot:f.root,inputDirectory:input,outputDirectory:output,localOnly:true})).toThrow(/Missing packed-host evidence/);
       }
-      writeFileSync(reportPath,JSON.stringify({...report,packedHostCases:5}));
-      writeFileSync(partPath,JSON.stringify({...part,files:{...part.files,"preflight.json":sha256(readFileSync(reportPath))}}));
-      expect(()=>aggregateParts({projectRoot:f.root,inputDirectory:input,outputDirectory:output,localOnly:true})).toThrow(/Missing packed-host evidence/);
       writeFileSync(reportPath,JSON.stringify(report));writeFileSync(partPath,JSON.stringify(part));
       const bundle=aggregateParts({projectRoot:f.root,inputDirectory:input,outputDirectory:output,localOnly:true});
       expect(bundle.platforms).toEqual(["darwin-arm64","linux-x64-gnu"]);
@@ -134,7 +113,7 @@ describe("release preflight aggregation",()=>{
     }finally{vi.unstubAllEnvs();}
   // Several offline npm/Python subprocesses take longer on hosted Intel Macs.
   },90000);
-  it("rejects missing and duplicate targets",()=>{
+  it("rejects missing and duplicate platforms",()=>{
     const f=fixture();
     expect(()=>mergePackageTrees({projectRoot:f.root,...f,inputs:f.inputs.slice(0,1)})).toThrow(/Missing\/duplicate/);
     expect(()=>mergePackageTrees({projectRoot:f.root,...f,inputs:[f.inputs[0],f.inputs[0]]})).toThrow(/Missing\/duplicate/);
@@ -143,30 +122,25 @@ describe("release preflight aggregation",()=>{
     const f=fixture();f.inputs[0].target="x86_64-apple-darwin";
     expect(()=>merge(f)).toThrow(/Unapproved release target/);
   });
-  it("rejects platform-dependent native JS/declarations",()=>{
+  it("rejects platform-dependent package content",()=>{
     const f=fixture();writeFileSync(join(f.inputs[1].packages.native,"dist/index.js"),"different");
-    expect(()=>merge(f)).toThrow(/Platform-dependent common/);
+    expect(()=>merge(f)).toThrow(/Platform-dependent package content/);
+    writeFileSync(join(f.inputs[1].packages.native,"dist/index.js"),"export const fixture=true;\n");
+    writeFileSync(join(f.inputs[1].packages.pi,"dist/index.js"),"different");
+    expect(()=>merge(f)).toThrow(/Platform-dependent package content/);
   });
-  it("rejects platform-dependent adapter files",()=>{
-    const f=fixture();writeFileSync(join(f.inputs[1].packages.pi,"dist/index.js"),"different");
-    expect(()=>merge(f)).toThrow(/Platform-dependent common/);
-  });
-  it("rejects package metadata drift between target builds",()=>{
+  it("rejects package metadata drift between platform builds",()=>{
     const f=fixture(),path=join(f.inputs[1].packages.opencode,"package.json"),p=JSON.parse(readFileSync(path,"utf8"));p.version="9.9.9";writeFileSync(path,JSON.stringify(p));
     expect(()=>merge(f)).toThrow(/Mixed package metadata/);
   });
-  it("rejects a tampered native binary",()=>{
-    const f=fixture(),base=f.inputs[0].packages.native,m=JSON.parse(readFileSync(join(base,"native/manifest.json"),"utf8"));
-    writeFileSync(join(base,"native",m.artifacts["darwin-arm64"].file),"tampered");
-    expect(()=>merge(f)).toThrow(/Native binary checksum/);
+  it("rejects a stray native binary in a part",()=>{
+    const f=fixture();mkdirSync(join(f.inputs[0].packages.native,"native"),{recursive:true});
+    writeFileSync(join(f.inputs[0].packages.native,"native/orphan.node"),"orphan");
+    expect(()=>merge(f)).toThrow(/Unexpected package artifact/);
   });
-  it("rejects an unmanifested native binary",()=>{
-    const f=fixture();writeFileSync(join(f.inputs[0].packages.native,"native/unlisted.node"),"extra");
-    expect(()=>merge(f)).toThrow(/Uninventoried native/);
-  });
-  it("rejects tampered per-target notices",()=>{
-    const f=fixture();writeFileSync(join(f.inputs[0].packages.native,"licenses/rust/fixture-lib-1.0.0/LICENSE"),"changed");
-    expect(()=>merge(f)).toThrow(/checksum mismatch/);
+  it("rejects tampered license texts in a part",()=>{
+    const f=fixture();writeFileSync(join(f.inputs[0].packages.native,"licenses/pi-cursor/LICENSE"),"changed");
+    expect(()=>merge(f)).toThrow(/Project\/upstream license changed/);
   });
   it("refuses to overwrite output directories",()=>{
     const f=fixture();mkdirSync(f.outputDirectory);writeFileSync(join(f.outputDirectory,"keep"),"owned");
@@ -174,9 +148,9 @@ describe("release preflight aggregation",()=>{
     expect(readFileSync(join(f.outputDirectory,"keep"),"utf8")).toBe("owned");
   });
   it("does not accept mixed source commits, lockfiles, run ids or local-only evidence",()=>{
-    const identity={commit:"a".repeat(40),npmLockSha256:"b".repeat(64),cargoLockSha256:"c".repeat(64),runId:"123",runAttempt:"1",localOnly:false};
+    const identity={commit:"a".repeat(40),npmLockSha256:"b".repeat(64),runId:"123",runAttempt:"1",localOnly:false};
     expect(()=>assertIdentity({...identity},identity)).not.toThrow();
-    for(const change of [{commit:"d".repeat(40)},{npmLockSha256:"d".repeat(64)},{cargoLockSha256:"d".repeat(64)},{runId:"other"},{runAttempt:"2"},{localOnly:true}])
+    for(const change of [{commit:"d".repeat(40)},{npmLockSha256:"d".repeat(64)},{runId:"other"},{runAttempt:"2"},{localOnly:true}])
       expect(()=>assertIdentity({...identity,...change},identity)).toThrow(/Mixed release source/);
   });
   it("requires public package metadata but keeps the root private",()=>{
@@ -189,48 +163,25 @@ describe("release preflight aggregation",()=>{
     expect(()=>releaseSource(f.root)).toThrow(/Non-public npm lockfile/);
   });
 });
-describe("canonical native artifact staging",()=>{
-  it("retains same-version generations A+B on disk but packs only selected B, accepted by exact aggregation",()=>{
-    const f=fixture(),item=f.inputs[0],source=item.packages.native,native=join(source,"native");
-    const input=join(f.base,"generation.node");
-    writeFileSync(input,"generation A");
-    const a=packageArtifact({source:input,platform:item.platform,version:f.version,directory:native});
-    writeFileSync(input,"generation B");
-    const b=packageArtifact({source:input,platform:item.platform,version:f.version,directory:native});
-    const before=Object.fromEntries(treeFiles(source).map((path:string)=>[path,sha256(readFileSync(join(source,path)))]));
-    const npm=isolatedNpm(join(f.base,"npm"));
-    const result=packPackageArtifact({source,stagingDirectory:join(f.base,"stage"),outputDirectory:f.base,kind:"native",projectRoot:f.root,npm});
-    const packed=extractPackage(result.archive,join(f.base,"tarball"));
-    expect(treeFiles(join(packed,"native"))).toEqual([b.file,"manifest.json"].sort());
-    expect(readFileSync(join(source,"native",a.file),"utf8")).toBe("generation A");
-    expect(readFileSync(join(source,"native",b.file),"utf8")).toBe("generation B");
-    expect(Object.fromEntries(treeFiles(source).map((path:string)=>[path,sha256(readFileSync(join(source,path)))]))).toEqual(before);
-    expect(readFileSync(join(packed,"package.json"))).toEqual(readFileSync(join(source,"package.json")));
-    for(const asset of ["README.md","THIRD_PARTY_NOTICES.md","LICENSE","dist/index.d.ts"])expect(readFileSync(join(packed,asset))).toEqual(readFileSync(join(source,asset)));
-    expect(()=>checkNative(packed)).not.toThrow();
-    item.packages.native=packed;merge(f);
-    expect(Object.keys(checkNative(join(f.outputDirectory,"native")).artifacts)).toHaveLength(2);
-  },30000);
-  it("rejects surplus binaries in supplied archives instead of silently staging them away",()=>{
+describe("canonical package staging",()=>{
+  it("rejects stray native binaries in supplied archives instead of silently staging them away",()=>{
     const f=fixture(),source=f.inputs[0].packages.native,archives=join(f.base,"archives");mkdirSync(archives);
+    mkdirSync(join(source,"native"),{recursive:true});
     writeFileSync(join(source,"native/orphan.node"),"orphan");
     const npm=isolatedNpm(join(f.base,"npm"));
     const result=JSON.parse(npm.run(["pack","--json","--pack-destination",archives],source))[0];
     writeFileSync(join(archives,"native.tgz"),readFileSync(join(archives,result.filename)));
-    expect(()=>runPackagePreflight({projectRoot:f.root,archivesDirectory:archives})).toThrow(/Uninventoried native/);
-    expect(()=>merge(f)).toThrow(/Uninventoried native/);
+    expect(()=>runPackagePreflight({projectRoot:f.root,archivesDirectory:archives})).toThrow(/Unexpected package artifact/);
+    expect(()=>merge(f)).toThrow(/Unexpected package artifact/);
   },30000);
-  it.each(["manifest","hash","license","types"])("rejects supplied archives with invalid/missing %s",failure=>{
+  it.each(["license","types"])("rejects supplied archives with invalid/missing %s",failure=>{
     const f=fixture(),source=f.inputs[0].packages.native,archives=join(f.base,"archives");mkdirSync(archives);
-    const manifestPath=join(source,"native/manifest.json"),manifest=JSON.parse(readFileSync(manifestPath,"utf8"));
-    if(failure==="manifest")writeFileSync(manifestPath,JSON.stringify({...manifest,version:"9.9.9"}));
-    if(failure==="hash")writeFileSync(join(source,"native",manifest.artifacts[f.inputs[0].platform].file),"corrupted fixture");
     if(failure==="license")rmSync(join(source,"licenses/pi-cursor/LICENSE"));
     if(failure==="types")rmSync(join(source,"dist/index.d.ts"));
     const npm=isolatedNpm(join(f.base,"npm"));
     const result=JSON.parse(npm.run(["pack","--json","--pack-destination",archives],source))[0];
     writeFileSync(join(archives,"native.tgz"),readFileSync(join(archives,result.filename)));
-    const errors:Record<string,RegExp>={manifest:/Native manifest/,hash:/Native binary checksum/,license:/licenses\/pi-cursor/,types:/index[.]d[.]ts/};
+    const errors:Record<string,RegExp>={license:/licenses\/pi-cursor/,types:/index[.]d[.]ts/};
     expect(()=>runPackagePreflight({projectRoot:f.root,archivesDirectory:archives})).toThrow(errors[failure]);
   },30000);
   it("refuses staging inside source or over existing files",()=>{
@@ -244,30 +195,21 @@ describe("canonical native artifact staging",()=>{
   it("rejects oversized selected assets before creating a staging directory",()=>{
     const f=fixture(),source=f.inputs[0].packages.native,path=join(source,"dist/oversized.js");
     // Sparse fixture: no large allocation or read is needed to enforce the budget.
+    // treeFiles' own entry guard trips first, which rejects the oversized asset
+    // with the same fail-closed effect as the staging byte budget.
     execFileSync("python3",["-c","import sys\nwith open(sys.argv[1],'wb') as f: f.truncate(128*1024*1024+1)",path]);
     const destination=join(f.base,"stage");
-    expect(()=>stagePackageArtifact({source,destination,kind:"native",projectRoot:f.root})).toThrow(/oversized/i);
+    expect(()=>stagePackageArtifact({source,destination,kind:"native",projectRoot:f.root})).toThrow(/Hardlinked\/oversized package entry/i);
     expect(existsSync(destination)).toBe(false);
   });
   it("fails closed if npm's files filter would drop a required declaration",()=>{
     const f=fixture(),source=f.inputs[0].packages.native;
     const pkg=JSON.parse(readFileSync(join(source,"package.json"),"utf8"));
-    pkg.files=["native","licenses","LICENSE","THIRD_PARTY_NOTICES.md","dist/index.js"];
+    pkg.files=["dist/index.js","LICENSE","THIRD_PARTY_NOTICES.md","licenses"];
     writeFileSync(join(source,"package.json"),JSON.stringify(pkg));f.put("packages/native/package.json",pkg);
     const npm=isolatedNpm(join(f.base,"npm"));
     expect(()=>packPackageArtifact({source,stagingDirectory:join(f.base,"stage"),outputDirectory:f.base,kind:"native",projectRoot:f.root,npm})).toThrow();
   },30000);
-  it.each(["version","artifacts","platform","hash","path"])("rejects an invalid native manifest: %s",field=>{
-    const f=fixture(),source=f.inputs[0].packages.native,path=join(source,"native/manifest.json"),m=JSON.parse(readFileSync(path,"utf8"));
-    const platform=f.inputs[0].platform;
-    if(field==="version")m.version="9.9.9";
-    if(field==="artifacts")m.artifacts=[];
-    if(field==="platform")m.artifacts={"../escape":m.artifacts[platform]};
-    if(field==="hash")m.artifacts[platform].sha256="0".repeat(64);
-    if(field==="path")m.artifacts[platform].file="../outside.node";
-    writeFileSync(path,JSON.stringify(m));
-    expect(()=>stagePackageArtifact({source,destination:join(f.base,"stage"),kind:"native",projectRoot:f.root})).toThrow(/Native/);
-  });
   it.each(["README.md","LICENSE","THIRD_PARTY_NOTICES.md","dist/index.d.ts","dist/lifecycle.d.ts","dist/lifecycle.js","licenses/pi-cursor/LICENSE"])("rejects missing required asset %s",asset=>{
     const f=fixture(),source=f.inputs[0].packages.native;rmSync(join(source,asset));
     expect(()=>stagePackageArtifact({source,destination:join(f.base,"stage"),kind:"native",projectRoot:f.root})).toThrow();

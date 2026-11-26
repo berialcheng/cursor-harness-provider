@@ -4,7 +4,7 @@
   "private": false,
   "type": "module",
   "license": "MIT",
-  "description": "Shared, hash-verified Rust Cursor runtime for coding harnesses",
+  "description": "Shared Cursor runtime for coding harnesses",
   "engines": {
     "node": ">=22.19.0"
   },
@@ -20,17 +20,18 @@
   },
   "exports": {
     ".": {
+      "types": "./dist/index.d.ts",
       "import": "./dist/index.js",
       "default": "./dist/index.js"
     },
     "./lifecycle": {
+      "types": "./dist/lifecycle.d.ts",
       "import": "./dist/lifecycle.js",
       "default": "./dist/lifecycle.js"
     }
   },
   "files": [
     "dist",
-    "native",
     "LICENSE",
     "THIRD_PARTY_NOTICES.md",
     "licenses"

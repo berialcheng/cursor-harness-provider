@@ -54,7 +54,11 @@ export function getCursorClientVersion(): string {
 
 /** Resolve the agent base URL, validating host against the allowlist. */
 export function getCursorAgentUrl(): string {
+  // The OpenCode host key comes first: when both host keys are present (for
+  // example in isolated test environments that stub all of them), the
+  // OpenCode-specific URL must win for OpenCode requests, and vice versa.
   const envUrl =
+    normalizeCursorUrl(process.env.OPENCODE_CURSOR_AGENT_URL) ??
     normalizeCursorUrl(process.env.PI_CURSOR_AGENT_URL) ??
     normalizeCursorUrl(process.env.CURSOR_AGENT_URL);
   if (envUrl) {

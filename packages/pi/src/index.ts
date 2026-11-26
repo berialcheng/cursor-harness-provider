@@ -94,7 +94,7 @@ export function registerCursorNative(pi: ExtensionAPI, deps: RuntimeDependencies
     return {
       name: "Cursor (Rust)", baseUrl: AGENT_URL, api: CURSOR_NATIVE_API,
       apiKey: "$CURSOR_ACCESS_TOKEN", models: ownedRuntime.definitions().map(model => ({ ...model, [COMPAT_OWNER_FIELD]: owner })),
-      streamSimple: (model, context, options) => ownedRuntime.streamSimple(model, context, options),
+      streamSimple: (model, context, options?) => ownedRuntime.streamSimple(model, context, options),
       refreshModels: async context => {
         if (runtime !== ownedRuntime || compatId !== owner || ownedRuntime.isClosed) throw new Error("Cursor provider registration is stale");
         const models = await ownedRuntime.refreshModels(context);
@@ -147,7 +147,7 @@ export function registerCursorNative(pi: ExtensionAPI, deps: RuntimeDependencies
       changed = true;
       return { ...message, toolsAdded: newTools };
     });
-    return changed ? { messages: newMessages } : undefined;
+    return changed ? { messages: newMessages as never } : undefined;
   };
   pi.on("context", downgradeConstrainedSampling);
   pi.on("context_with_system", downgradeConstrainedSampling);

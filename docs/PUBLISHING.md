@@ -12,7 +12,7 @@ accepted main code change
   -> one version-only commit and annotated vVERSION tag, atomic Git push
   -> explicit dispatch of publish.yml AT that immutable tag
   -> source/version/tag/main-ancestry gate
-  -> 3 native builds and tested single-target packages
+  -> 3-platform host gates and tested single-platform packages
   -> aggregate matching source/run/attempt/locks/licenses/hashes
   -> actual merged-tarball acceptance on all 3 supported hosts
   -> OIDC npm publish: native, then Pi, then OpenCode
@@ -47,14 +47,14 @@ Only `publish-npm` receives `id-token: write`. Version preparation alone receive
 
 ## Versions and source identity
 
-This first automation phase retains a unified root/native/Pi/OpenCode/Cargo version. Exact adapter-to-native dependency pins remain. The coordinator updates only its explicit allowlist of version manifests, two local Cargo.lock records, workspace npm-lock scalars, changelog and locked-license source hashes in one commit. Third-party lock records, notices and target dependency sets must remain byte-equivalent during a version-only change. A dependency-graph/license change must be reviewed and regenerated separately, not silently legalized by the version bot.
+This automation phase retains a unified root/native/Pi/OpenCode version. Exact adapter-to-native dependency pins remain. The coordinator updates only its explicit allowlist of version manifests (package manifests, workspace npm-lock scalars) and the changelog in one commit. Third-party lock records must remain byte-equivalent during a version-only change. A dependency-graph/license change must be reviewed and regenerated separately, not silently legalized by the version bot.
 
 - Applicable fixes/refactors/build changes default to a patch.
 - `feat` selects a minor; breaking changes select a minor while0.x, a major at1.x+.
 - Docs/tests/.github-only changes do not automatically publish; ambiguous mixed changes are conservatively classified.
 - Versions are canonical stable SemVer for now. No automatic prerelease channel is implied.
 - An unused candidate version/tag may be skipped, never overwritten or reassigned.
-- The Rust binary still embeds its real Cargo version. The native package, manifest and binary must agree; an old binary is never relabeled as a new version.
+- The packages are pure JavaScript and byte-identical on every supported platform; the three-platform matrix is actual host-acceptance evidence, not per-platform binaries. An old build is never relabeled as a new version.
 
 The version commit is created **before** building. The publisher tag, actual checkout, `GITHUB_SHA`, artifact identity and signed provenance therefore describe the same source. Bot `GITHUB_TOKEN` pushes do not normally start another workflow, so the coordinator explicitly dispatches `publish.yml` at its version tag. It does not fake `GITHUB_SHA`, build a dirty version tree or add a PAT to work around GitHub event semantics.
 
@@ -66,9 +66,9 @@ Native/adapter independent versions are a separate future optimization, not impl
 
 `release.config.json` defines macos-15 ARM, macos-15-intel and Ubuntu22.04 x64 GNU targets, with initial macOS15/glibc2.35 floors. Windows, Linux arm64 and musl are not advertised. Missing artifacts fail instead of compiling/downloading a runtime or using CLI/JS inference.
 
-`npm run check:release` retains type checks, Rust fmt/clippy/tests, actual builds and JS/host tests. `release:export` then tests and exports the exact single-target tarballs once, avoiding a duplicate `test:packages` immediately beforehand. The final merged archives are still installed and executed on all three native platforms. Ordinary `npm run check` retains its own packed-package acceptance for local/PR checks.
+`npm run check:release` retains type checks, actual builds and JS/host tests. `release:export` then tests and exports the exact single-platform tarballs once, avoiding a duplicate `test:packages` immediately beforehand. The final merged archives are still installed and executed on all three supported platforms. Ordinary `npm run check` retains its own packed-package acceptance for local/PR checks.
 
-The lightweight `check.yml` classifier delegates only unambiguous automatic main distribution pushes to the authoritative three-target release pipeline. PRs, non-main/manual/disabled-automation or uncertain classifications retain the original checks. Existing non-publishing Rust caches remain separate; release builds do not restore a compiled target cache. npm download caching is permitted; it does not replace source/native version checks or actual host acceptance.
+The lightweight `check.yml` classifier delegates only unambiguous automatic main distribution pushes to the authoritative three-platform release pipeline. PRs, non-main/manual/disabled-automation or uncertain classifications retain the original checks. npm download caching is permitted; it does not replace source version checks or actual host acceptance.
 
 The preparation and publication queues use GitHub's `queue: max` with `cancel-in-progress:false` (up to100 pending entries). Read-only release checks use a separate queue so they cannot replace a pending publisher. GitHub ordering is based on when work starts waiting, not necessarily dispatch order; publication also checks latest to prevent rollback. Queue overflow and service/account failures are exceptional failures, not reasons to silently publish unverified code.
 
@@ -84,9 +84,7 @@ Public verification compares archive SHA256/SHA1/SRI, exact names/versions/nativ
 
 ## License and archive integrity
 
-Root/upstream license texts are preserved. `licenses/locked-target-dependencies.json` is an independent locked Cargo reference bound to Cargo.lock/workspace manifests; each target verifies graph membership/classification and original notice paths/hashes. A self-consistent supplied inventory is not proof of completeness. Real dependency changes require reviewed notices and `npm run licenses:lock` before release.
-
-Merged notices remain under `licenses/targets/<platform>/`; they are not flattened. Normal closure conservatively includes proc macros/codegen, not an exact runtime-link SBOM. The nine disclosed protoc-bin-vendored build-tool text gaps remain exceptions, not distributed compiler binaries or legal-compliance certification.
+Root/upstream license texts are preserved. The runtime is pure JavaScript with no statically linked native dependencies; each package ships the project LICENSE plus the pi-cursor attribution under `licenses/`, with hash-checked `distribution.json` manifests.
 
 `pack-utils` permits only offline pack/install. Extraction rejects traversal, links/devices, duplicates/private paths and oversized input, including PAX/GNU expanded-byte budgets and subprocess deadlines. Local-only evidence cannot become CI release evidence. Same-run parts bind commit/run/attempt/locks and tested target coverage. The seven-day bundle artifact contains exactly the three tarballs plus release-manifest.json; a successful artifact run alone does not imply publication.
 

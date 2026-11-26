@@ -24,7 +24,7 @@ function fixture() {
   const directory = mkdtempSync(join(tmpdir(), "cursor-publish-test-")); temporary.push(directory);
   const names = { native: "@cursor-harness-provider/native", pi: "@cursor-harness-provider/pi", opencode: "@cursor-harness-provider/opencode" };
   const identity = { commit: "a".repeat(40), runId: "123", runAttempt: "2", localOnly: false,
-    npmLockSha256: "c".repeat(64), cargoLockSha256: "d".repeat(64) };
+    npmLockSha256: "c".repeat(64) };
   const packages = kinds.map(kind => {
     const file = kind + ".tgz", bytes = Buffer.from(kind + ": synthetic verified archive");
     writeFileSync(join(directory, file), bytes);
@@ -217,7 +217,7 @@ describe("direct OIDC release publication", () => {
     const f = fixture(); f.source.mockImplementation(() => { throw Error("private-source-error"); });
     expect((await failure(f)).message).toMatch(/source validation/); expect(f.verify).not.toHaveBeenCalled();
   });
-  it.each(["version", "commit", "runId", "runAttempt", "localOnly", "npmLockSha256", "cargoLockSha256"])(
+  it.each(["version", "commit", "runId", "runAttempt", "localOnly", "npmLockSha256"])(
     "rejects a foreign/unbound verified bundle: %s", async field => {
       const f = fixture();
       if (field === "version") f.bundle.version = "0.3.2";

@@ -21,23 +21,18 @@
     ]
   },
   "scripts": {
-    "build": "npm run build:rust && npm run build:js && npm run build:types && npm run licenses && npm run package:licenses",
-    "build:rust": "node scripts/build-rust.mjs",
+    "build": "npm run build:js && npm run build:types && npm run package:licenses",
     "build:js": "node scripts/build.mjs",
     "build:types": "tsc -p packages/native/tsconfig.build.json",
     "typecheck": "npm run build:types && tsc --noEmit",
-    "test:rust": "node scripts/test-rust.mjs",
-    "licenses": "node scripts/collect-licenses.mjs",
-    "licenses:lock": "node scripts/lock-dependencies.mjs",
     "package:licenses": "node scripts/package-licenses.mjs",
     "test:packages": "node scripts/test-packages.mjs",
     "release:export": "node scripts/release.mjs export",
     "release:aggregate": "node scripts/release.mjs aggregate",
     "release:verify": "node scripts/release.mjs verify",
     "audit:source": "node scripts/audit-source.mjs",
-    "lint:rust": "node scripts/lint-rust.mjs",
     "test": "vitest run",
-    "check:release": "npm run typecheck && npm run lint:rust && npm run test:rust && npm run build && npm test",
+    "check:release": "npm run typecheck && npm run build && npm test",
     "check": "npm run check:release && npm run test:packages"
   },
   "overrides": {

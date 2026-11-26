@@ -1,6 +1,6 @@
 # Capability / migration matrix
 
-The hosts share the same compiled Rust Node-API engine, not each other's SDK, auth store, tools or checkpoints.
+The hosts share the same pure-JS cursor-protocol engine (the former compiled Rust Node-API engine was removed 2026-11-26), not each other's SDK, auth store, tools or checkpoints.
 
 **Historical evidence — 2026-11-10 audit M1–M10/L1/C1 snapshot:** local checks passed: 112 Rust tests and 377 JS/host tests across 42 files, including reference oracles—not 377 production-native scenarios. Actual offline-installed packed flows passed on Pi1.4/1.5 and OpenCode2.2.5. SDK1.5's 25 ownership/lifecycle unit tests use injected engines; real native transport is checked separately through the CLI. No production or live Cursor certification is implied.
 
@@ -55,8 +55,6 @@ See [replacement review and dated validation](Pi_REPLACEMENT_REVIEW.md) and the 
 
 No npm package, remote git repository or precompiled release was published by this task.
 Local native files and dist outputs are gitignored; users cloning source must build.
-Canonical packing uses isolated staging and includes only manifest-selected DSOs, retaining old loaded DSOs in source. Packed inventory, licenses and evidence remain strict: the capability evidence must report `packedPiCapabilityCases: 1` in addition to `packedHostCases: 6`; both Pi1.4 and Pi1.5 packed runs passed these gates; this is not inferred from baseline evidence.
-Target-specific license inventory is conservative and includes non-shipped build/test packages. All registry license expressions observed for the validated target are permissive; this is not a legal opinion.
-Nine protoc-bin-vendored build-tool packages lack standalone notice files in their archives; they are recorded as metadata-only and are not shipped inside the runtime .node.
-NAPI notice text was fetched from the exact vcs commits and is retained, rather than treating MIT metadata alone as a complete binary notice.
+Canonical packing uses isolated staging; the pure-JS packages must not contain any native binary (any `.node` artifact fails the gates). Packed inventory, licenses and evidence remain strict: the capability evidence must report `packedPiCapabilityCases: 1` in addition to `packedHostCases: 6`; this is not inferred from baseline evidence.
+The historical Rust target-specific license inventory was retired with the native binding; current packages ship only project/upstream license texts with hash-checked manifests. This is not a legal opinion.
 The historical npm audit recorded moderate/low development findings and no runtime advisories after an undici8.12.3 override. This round did not refresh vulnerability databases or install cargo-audit/cargo-deny; those historical counts are not a fresh dependency-security certification.

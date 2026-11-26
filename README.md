@@ -1,6 +1,6 @@
 # cursor-harness-provider
 
-Unofficial native Cursor providers for **Pi** and **OpenCode**: one Rust protocol/session/recovery core, two thin host adapters.
+Unofficial native Cursor providers for **Pi** and **OpenCode**: one pure-JS protocol/session core, two thin host adapters.
 
 - In-process HTTP/2 + Connect/protobuf; no Cursor Agent CLI inference process.
 - No local model HTTP proxy and no JavaScript inference fallback.
@@ -12,6 +12,8 @@ Not affiliated with or endorsed by Cursor/Anysphere. Use only an account you are
 
 **Experimental.** The first public release, 0.3.0, passed 146 Rust and 515 JS/host tests, three native-platform builds and exact merged-tarball host gates in [its protected release run](https://github.com/berialcheng/cursor-harness-provider/actions/runs/44739122212). Its official-registry bytes, signatures, attestations and isolated Ubuntu dual-host installation also passed [post-publication verification](https://github.com/berialcheng/cursor-harness-provider/actions/runs/44746991557).
 
+**2026-11-26 runtime change:** the Rust native binding was removed; the runtime is now the pure-JavaScript cursor-protocol engine (node:http2 + Connect/protobuf) inside `packages/native`. Historical Rust test counts below describe earlier Rust releases.
+
 Tests use mock Cursor HTTP/2 in real Pi/OpenCode hosts, not a fresh live-service certification of every model or feature. The older single-host Rust implementation had live Auto text/tool smoke tests; those are not full dual-host acceptance. Earlier Pi1.5.1 ownership/lifecycle and operational reports remain dated historical evidence, not qualifications of every later artifact. See [validation records](docs/VALIDATION.json) and [operations/rollback](docs/OPERATIONS.md).
 
 See [npm](https://www.npmjs.com/org/cursor-harness-provider) for public versions and [Actions](https://github.com/berialcheng/cursor-harness-provider/actions) for each exact source/run. A source checkout, tag, setup placeholder or successful build alone is not proof of completed publication. Automatic release setup and its fail-closed enable switch are documented in the [release guide](docs/PUBLISHING.md).
@@ -19,31 +21,27 @@ See [npm](https://www.npmjs.com/org/cursor-harness-provider) for public versions
 ## Layout
 
 ```text
-crates/cursor-core/    # Pure Rust transport, protobuf, sessions, journals/recovery
-crates/cursor-node/    # Node-API binding (owned asynchronous Rust values)
-packages/native/      # One versioned/hash-checked native module loader
+packages/native/      # Pure-JS cursor-protocol runtime and typed host API
 packages/opencode/    # OpenCode LanguageModelV3 + OAuth integration
 packages/pi/          # Pi stream, authentication and commands
 vendor/pi-cursor/     # Pinned MIT upstream source/protocol reference
 test/reference/       # Earlier JS implementation, test oracles only
-licenses/             # Locked target-specific third-party notice inventory
 ```
 
 The public packages use `@cursor-harness-provider/native`, `/pi` and `/opencode`. The root workspace remains private. Host provider/OAuth identifiers are retained; Pi uses the distinct `cursor-native-rust` API without overriding the old API. npm package names are a separate layer.
 
 ## Build
 
-Requires Node>=22.19 and **an existing Rust toolchain >=1.99.1**. No automatic toolchain installation or global PATH changes.
+Requires Node>=22.19. No Rust toolchain, native binary or automatic toolchain installation is involved.
 ```sh
 npm ci --ignore-scripts --legacy-peer-deps
 npm run build
 npm run check
 ```
 
-Cargo output lives outside this watched repository. `CARGO_TARGET_DIR` can select an existing external cache.
-Source and native package versions must match. `npm run build` checks Cargo/workspace versions and writes a SHA-256 manifest.
-The build also emits native TypeScript declarations and assembles project/upstream/Rust license texts into the workspace packages. `npm run check` packs and installs all three tarballs offline with lifecycle scripts disabled, then checks native loading without a Rust toolchain and an isolated TypeScript consumer. It also runs actual Pi/OpenCode text/read-allow/read-deny flows from the installed tarballs, using provisioned external host SDK peers and a local mock upstream. Multi-platform execution is verified by the separate read-only release-preflight workflow, not inferred from local tests.
-A git checkout is not a precompiled distribution: missing/mismatched native binaries fail clearly, never silently compile or fall back to CLI/JS.
+Source and package versions must match. `npm run build` compiles the pure-JS bundles, emits TypeScript declarations and assembles license texts into the workspace packages.
+The build emits package declarations and assembles project/upstream license texts. `npm run check` packs and installs all three tarballs offline with lifecycle scripts disabled, then checks engine loading without any toolchain and an isolated TypeScript consumer. It also runs actual Pi/OpenCode text/read-allow/read-deny flows from the installed tarballs, using provisioned external host SDK peers and a local mock upstream. Multi-platform execution is verified by the separate read-only release-preflight workflow, not inferred from local tests.
+The runtime is pure JavaScript: a source checkout plus `npm run build` is the full distribution; there is no native binary to build, download or mismatch.
 
 Initial local development used an existing npm mirror after public npm connections were reset. The committed lockfile uses canonical public npm URLs with unchanged integrity hashes. A subsequent [clean GitHub Actions run](https://github.com/berialcheng/cursor-harness-provider/actions/runs/41799648850) passed public-registry installation and the checks on macOS and Linux.
 
@@ -70,7 +68,7 @@ Avoid loading both this provider and `@rahularya01/pi-cursor` in one Pi process:
 pi remove npm:@rahularya01/pi-cursor
 pi install /absolute/path/to/cursor-harness-provider
 ```
-Restart Pi or use `/reload` when idle. Provider/model remains `cursor/auto`, with the distinct Rust API `cursor-native-rust`.
+Restart Pi or use `/reload` when idle. Provider/model remains `cursor/auto`, with the distinct API id `cursor-native-rust` (a retained historical name).
 Pi loads a tiny TypeScript shim: private-root `packages/pi/src/extension.ts`, public-package `dist/extension.ts`. It bridges Pi's actual host registry to the compiled backend; `dist/index.js` remains a programmatic export, **not a manual extension entry**. Source and offline-installed packed entries passed actual-host checks on Pi1.4/1.5.
 Use `/login cursor` for browser OAuth or explicit CLI/IDE credential reuse. Never paste a token into this repository.
 `/cursor.models`, `/cursor.doctor` and `/cursor.usage` expose the implemented catalog/diagnostics/usage RPC. Model discovery enriches the basic catalog with explicit image and parameter-variant metadata; Pi persists public catalog snapshots for offline restart. Max Mode and reasoning `max` remain separate selections, with only advertised combinations exposed.
@@ -97,7 +95,7 @@ No performance, quota, cache savings or billing superiority is claimed.
 
 ## Package releases
 
-Once the one-time [automation setup](docs/PUBLISHING.md) is complete and `AUTOMATED_NPM_RELEASES=true`, accepted distributable-code changes on `main` authorize automatic coordinated versioning, changelog/tag creation, three-platform acceptance and **direct OIDC npm publication**. Normal releases have no release PR, GitHub reviewer, staged-package approval or npm login. Account 2FA stays enabled; initial trust/security changes may still require the owner. The switch defaults off until migration is qualified.
+Once the one-time [automation setup](docs/PUBLISHING.md) is complete and `AUTOMATED_NPM_RELEASES=true`, accepted distributable-code changes on `main` authorize automatic coordinated versioning, changelog/tag creation, acceptance and **direct OIDC npm publication**. Normal releases have no release PR, GitHub reviewer, staged-package approval or npm login. Account 2FA stays enabled; initial trust/security changes may still require the owner. The switch defaults off until migration is qualified. The three-platform matrix is actual host-acceptance evidence; the shipped packages are platform-independent pure JavaScript.
 
 Version preparation explicitly dispatches `publish.yml` at its immutable version tag; it does not rely on bot pushes triggering CI. Only the final publisher receives OIDC capability, after all source/run/attempt/lock/license/hash and actual-host gates pass. Official-registry signatures, signed provenance/source/producer identities and isolated installation are checked automatically afterward. Ambiguous uploads are reconciled by reads, never blind reuploads or overwrites. Installation switches remain separately authorized.
 

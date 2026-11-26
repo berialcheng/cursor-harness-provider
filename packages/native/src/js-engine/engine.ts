@@ -2,6 +2,7 @@
 // Implements RustEngine interface by bridging AssistantMessageEventStream → nextEvent().
 
 import type { RustEngine, RustStream } from "../index.js";
+import type { Api, Model, SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { createCursorNativeStream } from "../cursor-protocol/stream/native-core.js";
 import { destroyAllIdleBridges, activeBridges } from "../cursor-protocol/stream/bridge-session.js";
 import { discoverCursorCatalog } from "../cursor-protocol/stream/model-discovery.js";
@@ -21,7 +22,15 @@ interface StartInput {
 function toPiContext(input: StartInput): { messages: any[]; systemPrompt: string; tools: any[] } {
   const messages: any[] = [];
   let systemPrompt = "";
-  const tools = (input.tools ?? []) as Array<Record<string, unknown>>;
+  // Hosts pass tool declarations in their own shape: OpenCode/LanguageModelV3 uses
+  // `inputSchema`, Pi uses `parameters`. Normalize to Pi's `parameters` so the
+  // protocol layer's tool registry (and exec result routing) can find each tool.
+  const tools = (input.tools ?? []).map((tool: unknown) => {
+    const record = tool as Record<string, unknown> | undefined;
+    return record?.type === "function" && record.inputSchema !== undefined && record.parameters === undefined
+      ? { ...record, parameters: record.inputSchema }
+      : tool;
+  }) as Array<Record<string, unknown>>;
 
   const mapUserContent = (content: unknown) =>
     Array.isArray(content)
@@ -105,7 +114,7 @@ class JsStream implements RustStream {
   private resolve: ((v: string | null | undefined) => void) | null = null;
   private cancelFn: (() => void) | null = null;
 
-  constructor(piStream: any, cancelFn: () => void) {
+  constructor(piStream: any, cancelFn: () => void, private readonly nativeVersion: string) {
     this.piStream = piStream;
     this.cancelFn = cancelFn;
     this.startReading();
@@ -113,9 +122,10 @@ class JsStream implements RustStream {
 
   private async startReading() {
     try {
-      this.iterator = this.piStream[Symbol.asyncIterator]();
+      const iterator: AsyncIterator<any> = this.piStream[Symbol.asyncIterator]();
+      this.iterator = iterator;
       while (true) {
-        const { value, done } = await this.iterator.next();
+        const { value, done } = await iterator.next();
         if (done) break;
         if (!value) continue;
 
@@ -152,7 +162,7 @@ class JsStream implements RustStream {
             type: "finish",
             finishReason: { unified: isTool ? "tool-calls" : "stop", raw: isTool ? "toolUse" : "stop" },
             usage: { inputTokens: {}, outputTokens: {} },
-            providerMetadata: { cursorNative: { runtime: "js", nativeVersion: "js-0.3.0" } },
+            providerMetadata: { cursorNative: { runtime: "js", nativeVersion: this.nativeVersion, cacheUsage: "unreported", billingUsage: "not-verified" } },
           }));
           continue;
         }
@@ -202,6 +212,7 @@ class JsStream implements RustStream {
 }
 
 export class JsEngine implements RustEngine {
+  constructor(private readonly nativeVersion: string) {}
   async start(request: string, accessToken: string): Promise<RustStream> {
     const input: StartInput = JSON.parse(request);
     const { messages, systemPrompt, tools } = toPiContext(input);
@@ -216,7 +227,7 @@ export class JsEngine implements RustEngine {
       api: "cursor-native",
       provider: "cursor",
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    };
+    } as unknown as Model<Api>;
 
     // Build a minimal rawRoutingByModelId for this model: route the empty-effort
     // (default) and any effort level to the resolved Cursor server id. This
@@ -231,15 +242,23 @@ export class JsEngine implements RustEngine {
       getRawModelRoutingByModelId: () => rawRoutingByModelId,
     });
 
-    const piStream = streamFn(model, { messages, systemPrompt, tools }, {
+    // native-core treats the options bag as CursorNativeStreamOptions, which carries
+    // cursor-protocol fields (sessionId/toolChoice/reasoning) beyond pi-ai's declared
+    // SimpleStreamOptions surface.
+    const options = {
       sessionId: input.scope,
       toolChoice: input.toolChoice === "none" ? "none" : "auto",
       ...(input.reasoning ? { reasoning: input.reasoning } : {}),
-    });
+      ...(input.workspace ? { workspacePath: input.workspace } : {}),
+    } as SimpleStreamOptions;
+    const piStream = streamFn(model, { messages, systemPrompt, tools }, options) as unknown as {
+      [Symbol.asyncIterator](): AsyncIterator<unknown>;
+      return?: () => void;
+    };
 
     return new JsStream(piStream, () => {
       try { piStream.return?.(); } catch {}
-    });
+    }, this.nativeVersion);
   }
 
   async listModels(accessToken: string, _url?: string): Promise<string> {
@@ -258,5 +277,3 @@ export class JsEngine implements RustEngine {
   async maintainCache(_scope: string, _apply?: boolean): Promise<string> { return JSON.stringify({}); }
   async getUsage(_accessToken: string): Promise<string> { return JSON.stringify({}); }
 }
-
-export const jsNativeVersion = (): string => "js-0.3.0";

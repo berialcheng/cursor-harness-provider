@@ -137,6 +137,8 @@ export interface CursorModel {
   requiresMaxMode?: boolean;
   requestedMaxMode?: boolean;
   supportsImages?: boolean;
+  /** Cursor API metadata-only rows are catalog bookkeeping, never user-selectable. */
+  metadataOnly?: boolean;
 }
 
 let cachedModels: { tokenHash: string; models: CursorModel[]; expiresAt: number } | null = null;

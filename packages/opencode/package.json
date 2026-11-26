@@ -4,7 +4,7 @@
   "private": false,
   "type": "module",
   "license": "MIT",
-  "description": "Unofficial Cursor model provider for OpenCode using a shared Rust runtime",
+  "description": "Unofficial Cursor model provider for OpenCode using the shared cursor-harness runtime",
   "engines": { "node": ">=22.19.0" },
   "repository": {
     "type": "git",
