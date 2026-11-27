@@ -44,11 +44,18 @@ export const MAX_IDLE_RECOVERIES_WITHOUT_OUTPUT = 2;
 /** Soft cap on retained blob bytes per conversation (images + turn blobs). */
 export const MAX_CONVERSATION_BLOB_BYTES = 128 * 1024 * 1024;
 export const MAX_ACTIVE_BLOB_BYTES = MAX_CONVERSATION_BLOB_BYTES;
-// Entry bound, evicted oldest-first alongside the byte bound. Turn blobs run a
-// couple of KB, so this is reached long before the byte cap on any conversation
-// that lives for a few hundred tool calls; it bounds Map overhead, and matches
-// the number of blobs the run journal is willing to persist.
-export const MAX_ACTIVE_BLOB_ENTRIES = 512;
+// Entry bound, evicted oldest-first alongside the byte bound. Tool-result blobs
+// truncate at 512 KiB and long sessions average ~15-20 KiB per blob, so this
+// bound exists purely to cap Map overhead. The historical 512 was far too
+// tight: a day-long session's *working set* of still-referenced turn/user/step
+// blobs overflowed it, the oldest-first trim evicted blobs the live request
+// still referenced, and Cursor's server died on the empty getBlob answers with
+// `InvalidConversationTurnStructure: missing turn case`. At the observed
+// average blob size 8192 entries ≈ the 128 MiB byte cap, so realistic sessions
+// stay bounded by bytes (the true safety valve) while Map overhead stays
+// trivial (~1 MiB). The run journal persists at most this many entries; see
+// MAX_JOURNAL_FILE_BYTES for the matching file budget.
+export const MAX_ACTIVE_BLOB_ENTRIES = 8192;
 export const MAX_INDIVIDUAL_BLOB_BYTES = 32 * 1024 * 1024;
 
 /**

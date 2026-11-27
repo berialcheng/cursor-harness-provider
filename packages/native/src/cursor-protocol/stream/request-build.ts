@@ -290,16 +290,68 @@ export function encodeMcpArgsMap(args: Record<string, unknown>): Record<string, 
 
 export function storeAsBlob(data: Uint8Array, blobStore: Map<string, Uint8Array>): Uint8Array {
   const id = new Uint8Array(createHash("sha256").update(data).digest());
-  blobStore.set(Buffer.from(id).toString("hex"), data);
+  const key = Buffer.from(id).toString("hex");
+  // Delete-then-set, exactly like mergeBlobStore's retained store: plain `set`
+  // leaves an existing key at its old insertion position, so blobs every request
+  // re-references (the system prompt, early turns' user/step bytes) sat
+  // permanently at the "oldest" end of the Map and were the first casualties of
+  // the live setBlob trim. The server then getBlob'd one of them, got the empty
+  // miss answer, and failed turn-structure validation. Touching each re-stored
+  // blob to the newest end makes the insertion order an LRU over *referenced*
+  // blobs, so a trim evicts stale entries first — never a blob this request
+  // still references.
+  blobStore.delete(key);
+  blobStore.set(key, data);
   return id;
 }
 
-export function createSelectedImages(images: ParsedImageContent[]) {
+/** UUID-shaped digest, same shaping as session-state's deterministicConversationId. */
+function uuidFromHash(hash: ReturnType<typeof createHash>): string {
+  const hex = hash.digest("hex");
+  return [
+    hex.slice(0, 8),
+    hex.slice(8, 12),
+    `4${hex.slice(13, 16)}`,
+    `${(0x8 | (parseInt(hex[16]!, 16) & 0x3)).toString(16)}${hex.slice(17, 20)}`,
+    hex.slice(20, 32),
+  ].join("-");
+}
+
+/**
+ * Stable identity for a completed turn's user message, so every rebuild of the
+ * same transcript state re-uses the same message blob instead of minting a fresh
+ * random one. Random per-build ids made each request append turnCount new
+ * user-message + turn-structure blobs while their stale predecessors kept
+ * occupying the bounded store; long sessions rolled the window past blobs the
+ * server still referenced.
+ */
+function turnUserMessageId(turnIndex: number, turn: ParsedTurn): string {
+  const hash = createHash("sha256").update(`pi-cursor-turn-user:${turnIndex}\0`);
+  hash.update(turn.userText);
+  for (const image of turn.userImages ?? []) {
+    hash.update(image.mimeType).update(image.data);
+  }
+  return uuidFromHash(hash);
+}
+
+/** Stable request id for a completed turn's structure: derived from what it references. */
+function turnStructureRequestId(userMessage: Uint8Array, steps: Uint8Array[]): string {
+  const hash = createHash("sha256").update("pi-cursor-turn-structure\0").update(userMessage);
+  for (const step of steps) hash.update(step);
+  return uuidFromHash(hash);
+}
+
+export function createSelectedImages(
+  images: ParsedImageContent[],
+  // History turns pass a deterministic uuid so a rebuilt message re-uses its
+  // blob; the live user message keeps the random default.
+  uuidFor: (image: ParsedImageContent, index: number) => string = () => crypto.randomUUID(),
+) {
   // Matches Cursor CLI's ACP image path for inline image data:
   // new SelectedImage({ dataOrBlobId: { case: "data", value }, uuid, mimeType })
-  return images.map((image) =>
+  return images.map((image, index) =>
     create(SelectedImageSchema, {
-      uuid: crypto.randomUUID(),
+      uuid: uuidFor(image, index),
       mimeType: image.mimeType,
       dataOrBlobId: { case: "data", value: image.data },
     }),
@@ -310,13 +362,21 @@ export function createUserMessage(
   text: string,
   selectedContextBlob: Uint8Array,
   images: ParsedImageContent[] = [],
+  messageId: string = crypto.randomUUID(),
 ): UserMessage {
-  const messageId = crypto.randomUUID();
   return create(UserMessageSchema, {
     text,
     messageId,
     selectedContext: create(SelectedContextSchema, {
-      selectedImages: createSelectedImages(images),
+      // Image uuids derive from the message id: deterministic for rebuilt
+      // history turns (stable blob ids), as random as before for the live one.
+      selectedImages: createSelectedImages(
+        images,
+        (image, index) =>
+          uuidFromHash(
+            createHash("sha256").update(messageId).update(`image:${index}\0`).update(image.mimeType).update(image.data),
+          ),
+      ),
     }),
     mode: 1,
     selectedContextBlob,
@@ -575,15 +635,21 @@ export function buildCursorRequestFromParts(
   const selectedCtxBlob = storeAsBlob(buildSelectedContextBlob([systemBlobId], "pi"), blobStore);
 
   const turnBlobIds: Uint8Array[] = [];
-  for (const turn of turns) {
-    const userMsg = createUserMessage(turn.userText, selectedCtxBlob, turn.userImages ?? []);
+  for (const [turnIndex, turn] of turns.entries()) {
+    const userMsg = createUserMessage(
+      turn.userText,
+      selectedCtxBlob,
+      turn.userImages ?? [],
+      turnUserMessageId(turnIndex, turn),
+    );
     const userMsgBlobId = storeAsBlob(toBinary(UserMessageSchema, userMsg), blobStore);
     const stepBlobIds = turn.steps.map((s) => storeAsBlob(buildTurnStepBytes(s), blobStore));
 
     const agentTurn = create(AgentConversationTurnStructureSchema, {
       userMessage: userMsgBlobId,
       steps: stepBlobIds,
-      requestId: crypto.randomUUID(),
+      // Content-derived, so a rebuilt turn structure re-uses its blob id.
+      requestId: turnStructureRequestId(userMsgBlobId, stepBlobIds),
     });
     const turnStructure = create(ConversationTurnStructureSchema, {
       turn: { case: "agentConversationTurn", value: agentTurn },

@@ -29,7 +29,12 @@ import type { StoredConversation } from "./types.js";
 const JOURNAL_VERSION = 1 as const;
 const JOURNAL_SUBDIR = "run-journal";
 const JOURNAL_TTL_MS = 24 * 60 * 60 * 1000;
-const MAX_JOURNAL_FILE_BYTES = 192 * 1024 * 1024;
+// Sized to hold the absolute worst case under the live bounds: 8192 entries at
+// the 128 MiB blob byte cap (~171 MiB base64) plus a max checkpoint (~85 MiB
+// base64). With the historical 192 MiB budget that combination forced
+// `encodeBlobs` to omit entries and drop the checkpoint on restore; 256 MiB
+// keeps omission to the simultaneous-both-caps edge.
+const MAX_JOURNAL_FILE_BYTES = 256 * 1024 * 1024;
 const MAX_CHECKPOINT_BYTES = 64 * 1024 * 1024;
 const MAX_ENCODED_BLOB_CHARS = Math.ceil((MAX_INDIVIDUAL_BLOB_BYTES * 4) / 3) + 4;
 /** Headroom inside MAX_JOURNAL_FILE_BYTES for the record's non-blob fields. */
