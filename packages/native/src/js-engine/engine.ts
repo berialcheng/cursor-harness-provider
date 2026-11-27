@@ -5,6 +5,7 @@ import type { RustEngine, RustStream } from "../index.js";
 import type { Api, Model, SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { createCursorNativeStream } from "../cursor-protocol/stream/native-core.js";
 import { destroyAllIdleBridges, activeBridges } from "../cursor-protocol/stream/bridge-session.js";
+import { flushConversationJournals } from "../cursor-protocol/stream/run-journal.js";
 import { discoverCursorCatalog } from "../cursor-protocol/stream/model-discovery.js";
 import { augmentCursorModels } from "../cursor-protocol/models/parameterized.js";
 
@@ -272,7 +273,12 @@ export class JsEngine implements RustEngine {
   }
 
   async remove(_scope: string): Promise<void> { destroyAllBridges(); }
-  shutdown(): void { destroyAllBridges(); }
+  shutdown(): void {
+    destroyAllBridges();
+    // Journal writes are debounced; a graceful engine shutdown must persist the
+    // last commit or the next launch falls back to a full-history rebuild.
+    flushConversationJournals();
+  }
   resourceStats(): string { return JSON.stringify({ actors: 0, bytes: 0 }); }
   async maintainCache(_scope: string, _apply?: boolean): Promise<string> { return JSON.stringify({}); }
   async getUsage(_accessToken: string): Promise<string> { return JSON.stringify({}); }

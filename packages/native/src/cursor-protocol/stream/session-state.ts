@@ -31,6 +31,7 @@ import {
 import {
   deleteConversationJournal,
   evictStaleJournals,
+  flushConversationJournals,
   readConversationJournal,
   writeConversationJournal,
 } from "./run-journal.js";
@@ -73,6 +74,9 @@ export function cleanupAllSessionState(): void {
     activeBridgeCount: activeBridges.size,
     conversationCount: conversationStates.size,
   });
+  // Journal writes are debounced; flush before the in-memory state they
+  // serialize goes away so a graceful shutdown still persists the last commit.
+  flushConversationJournals();
   for (const [bridgeKey, active] of activeBridges) {
     cleanupBridge(active.bridge, active.heartbeatTimer, bridgeKey);
   }

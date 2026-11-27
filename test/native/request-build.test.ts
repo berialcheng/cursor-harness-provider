@@ -13,6 +13,7 @@ import { fromBinary } from "@bufbuild/protobuf";
 import {
   AgentClientMessageSchema,
   ConversationTurnStructureSchema,
+  UserMessageSchema,
 } from "../../packages/native/src/cursor-protocol/proto/agent_pb.js";
 import {
   buildCursorRequest,
@@ -183,5 +184,90 @@ describe("referenced blobs survive the live setBlob trim (missing-turn-case regr
       nestedReferencedIds(first.requestBytes, first.blobStore),
     );
     expect(rebuilt.blobStore.size).toBe(first.blobStore.size);
+  });
+});
+
+/** Decode a request's kept turn state back into user texts, oldest kept first. */
+function keptTurnTexts(requestBytes: Uint8Array, blobStore: Map<string, Uint8Array>): string[] {
+  const client = fromBinary(AgentClientMessageSchema, requestBytes);
+  if (client.message.case !== "runRequest") throw new Error("expected runRequest");
+  const state = client.message.value.conversationState;
+  if (!state) throw new Error("missing conversation state");
+  const texts: string[] = [];
+  for (const turnId of state.turns) {
+    const structure = fromBinary(
+      ConversationTurnStructureSchema,
+      blobStore.get(hex(turnId)) ?? new Uint8Array(),
+    );
+    if (structure.turn.case !== "agentConversationTurn") throw new Error("missing turn case");
+    const message = fromBinary(
+      UserMessageSchema,
+      blobStore.get(hex(structure.turn.value.userMessage)) ?? new Uint8Array(),
+    );
+    texts.push(message.text);
+  }
+  return texts;
+}
+
+describe("turn-state shedding when the live blob budget overflows", () => {
+  const TURNS: ParsedTurn[] = [1, 2, 3].map((n) => ({
+    userText: `question ${n}`,
+    steps: [{ kind: "assistantText", text: `answer ${n}` }],
+  }));
+
+  it("keeps the newest turn state and sheds the oldest when over the entry budget", () => {
+    const payload = buildCursorRequest({
+      ...buildOptions(TURNS, "next"),
+      blobEntryBudget: 15,
+      blobByteBudget: Number.POSITIVE_INFINITY,
+    });
+    const texts = keptTurnTexts(payload.requestBytes, payload.blobStore);
+    // Shed keeps a strict newest suffix; with this fixture the budget fits the
+    // fixed prompt overhead plus the two newest turns.
+    expect(texts.length).toBeGreaterThan(0);
+    expect(texts.length).toBeLessThan(TURNS.length);
+    expect(TURNS.map((t) => t.userText).join("\n").endsWith(texts.join("\n"))).toBe(true);
+    // The shed blobs stay in the map: the server's checkpoint may still reference them.
+    const full = buildCursorRequest(buildOptions(TURNS, "next"));
+    for (const id of nestedReferencedIds(full.requestBytes, full.blobStore)) {
+      expect(payload.blobStore.has(id)).toBe(true);
+    }
+  });
+
+  it("sheds the same suffix for the same transcript state (stable across rebuilds)", () => {
+    const options = { ...buildOptions(TURNS, "hello"), blobEntryBudget: 15, blobByteBudget: Number.POSITIVE_INFINITY };
+    const first = buildCursorRequest(options);
+    const rebuilt = buildCursorRequest({ ...options, existingBlobStore: new Map(first.blobStore) });
+    expect(keptTurnTexts(rebuilt.requestBytes, rebuilt.blobStore)).toEqual(
+      keptTurnTexts(first.requestBytes, first.blobStore),
+    );
+  });
+
+  it("keeps every turn when the budget is not binding", () => {
+    const payload = buildCursorRequest({
+      ...buildOptions(TURNS, "next"),
+      blobEntryBudget: MAX_ACTIVE_BLOB_ENTRIES,
+      blobByteBudget: Number.POSITIVE_INFINITY,
+    });
+    expect(keptTurnTexts(payload.requestBytes, payload.blobStore)).toEqual(
+      TURNS.map((t) => t.userText),
+    );
+  });
+
+  it("fails with a compact instruction when the prompt alone exceeds the budget", () => {
+    expect(() =>
+      buildCursorRequest({
+        ...buildOptions(TURNS, "next"),
+        blobEntryBudget: 1,
+        blobByteBudget: Number.POSITIVE_INFINITY,
+      }),
+    ).toThrow(/compact/);
+    expect(() =>
+      buildCursorRequest({
+        ...buildOptions(TURNS, "next"),
+        blobEntryBudget: Number.MAX_SAFE_INTEGER,
+        blobByteBudget: 8,
+      }),
+    ).toThrow(/compact/);
   });
 });

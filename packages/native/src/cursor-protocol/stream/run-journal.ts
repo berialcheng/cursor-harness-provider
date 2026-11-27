@@ -343,8 +343,66 @@ export function deserializeConversationJournal(
   };
 }
 
-/** Persist a conversation snapshot. Best-effort; never throws to callers. */
+/**
+ * Persist a conversation snapshot. Best-effort; never throws to callers.
+ *
+ * Writes are debounced (PI_CURSOR_JOURNAL_WRITE_DEBOUNCE_MS, default 1500ms,
+ * 0 restores the historical synchronous write): the whole blob store is
+ * serialized per write, which was bounded by the old 512-entry cap but now
+ * scales with the store up to ~170 MiB — writing that synchronously on every
+ * checkpoint commit would stall each turn's tail. A crash inside the debounce
+ * window loses at most the last commit, which degrades exactly like a journal
+ * read with omitted blobs: the next turn rebuilds from the transcript.
+ */
 export function writeConversationJournal(convKey: string, stored: StoredConversation): boolean {
+  const path = journalPath(convKey);
+  if (!path) return false;
+  const debounceMs = resolveJournalDebounceMs(process.env.PI_CURSOR_JOURNAL_WRITE_DEBOUNCE_MS);
+  if (debounceMs === 0) return flushConversationJournalWrite(convKey, stored);
+  pendingJournalWrites.set(convKey, stored);
+  if (journalFlushTimer === undefined) {
+    journalFlushTimer = setTimeout(() => {
+      journalFlushTimer = undefined;
+      flushConversationJournals();
+    }, debounceMs);
+    // A pending write must never hold the host process open by itself.
+    (journalFlushTimer as { unref?: () => void }).unref?.();
+  }
+  return true;
+}
+
+const JOURNAL_WRITE_DEBOUNCE_MS_DEFAULT = 1500;
+
+function resolveJournalDebounceMs(envValue: string | undefined): number {
+  const raw = envValue?.trim();
+  if (!raw) return JOURNAL_WRITE_DEBOUNCE_MS_DEFAULT;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < 0) return JOURNAL_WRITE_DEBOUNCE_MS_DEFAULT;
+  return Math.min(60_000, Math.floor(parsed));
+}
+
+/** convKey -> latest StoredConversation awaiting a flush. Last write wins. */
+const pendingJournalWrites = new Map<string, StoredConversation>();
+let journalFlushTimer: ReturnType<typeof setTimeout> | undefined;
+
+/**
+ * Write every pending journal synchronously. Called by the debounce timer, on
+ * session teardown (cleanupAllSessionState) and from tests; serializes each
+ * conversation's *current* state, so a commit that landed after scheduling is
+ * still persisted, never delayed past the window.
+ */
+export function flushConversationJournals(): void {
+  if (journalFlushTimer !== undefined) {
+    clearTimeout(journalFlushTimer);
+    journalFlushTimer = undefined;
+  }
+  if (pendingJournalWrites.size === 0) return;
+  const pending = [...pendingJournalWrites];
+  pendingJournalWrites.clear();
+  for (const [convKey, stored] of pending) flushConversationJournalWrite(convKey, stored);
+}
+
+function flushConversationJournalWrite(convKey: string, stored: StoredConversation): boolean {
   const path = journalPath(convKey);
   if (!path) return false;
   try {
@@ -413,6 +471,8 @@ export function readConversationJournal(
 }
 
 export function deleteConversationJournal(convKey: string): void {
+  // A pending debounced write must not resurrect a deleted journal.
+  pendingJournalWrites.delete(convKey);
   const path = journalPath(convKey);
   if (!path) return;
   try {
@@ -422,11 +482,19 @@ export function deleteConversationJournal(convKey: string): void {
   }
 }
 
-/** Drop journals older than TTL. Called opportunistically on write/load paths. */
+/**
+ * Soft cap on the total size of the journal directory. Journals are bounded per
+ * file (MAX_JOURNAL_FILE_BYTES) but several concurrent long sessions can each
+ * park a large file for a day; TTL alone does not bound the directory.
+ */
+const MAX_JOURNAL_DIR_BYTES = 512 * 1024 * 1024;
+
+/** Drop journals older than TTL, then oldest-first until the directory fits its budget. */
 export function evictStaleJournals(now = Date.now(), maxAgeMs = JOURNAL_TTL_MS): number {
   const dir = journalDir();
   if (!dir) return 0;
   let removed = 0;
+  const survivors: Array<{ path: string; size: number; savedAt: number }> = [];
   try {
     for (const name of readdirSync(dir)) {
       if (!name.endsWith(".json")) continue;
@@ -452,6 +520,8 @@ export function evictStaleJournals(now = Date.now(), maxAgeMs = JOURNAL_TTL_MS):
         if (!Number.isFinite(age) || age > maxAgeMs) {
           unlinkSync(full);
           removed += 1;
+        } else {
+          survivors.push({ path: full, size: head.size, savedAt: head.savedAt ?? 0 });
         }
       } catch {
         try {
@@ -464,6 +534,21 @@ export function evictStaleJournals(now = Date.now(), maxAgeMs = JOURNAL_TTL_MS):
     }
   } catch {
     return removed;
+  }
+  let dirBytes = 0;
+  for (const survivor of survivors) dirBytes += survivor.size;
+  if (dirBytes > MAX_JOURNAL_DIR_BYTES) {
+    survivors.sort((a, b) => a.savedAt - b.savedAt);
+    for (const survivor of survivors) {
+      if (dirBytes <= MAX_JOURNAL_DIR_BYTES) break;
+      try {
+        unlinkSync(survivor.path);
+        dirBytes -= survivor.size;
+        removed += 1;
+      } catch {
+        // ignore
+      }
+    }
   }
   if (removed > 0) debugLog("journal.evict", { removed });
   return removed;

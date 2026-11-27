@@ -59,6 +59,17 @@ export const MAX_ACTIVE_BLOB_ENTRIES = 8192;
 export const MAX_INDIVIDUAL_BLOB_BYTES = 32 * 1024 * 1024;
 
 /**
+ * Headroom the live store's setBlob trim needs inside the entry and byte caps.
+ * The server pushes its own blobs (state, summaries) during a turn, and the
+ * trim fires once the map exceeds cap-1 entries / cap-minus-incoming bytes. A
+ * request whose referenced blobs fit inside cap minus this headroom can never
+ * lose one to that trim; request-build sheds the oldest turn state when the
+ * transcript outgrows it (see shedTurnStateToFit in request-build.ts).
+ */
+export const RESERVED_LIVE_BLOB_ENTRIES = 96;
+export const RESERVED_LIVE_BLOB_BYTES = 8 * 1024 * 1024;
+
+/**
  * Hard cap on a stored upstream checkpoint's byte size. Unlike blobs and tool
  * results, the checkpoint Cursor hands back is opaque and unbounded — over a
  * long-running conversation it can grow past the transport's 64 MiB Connect

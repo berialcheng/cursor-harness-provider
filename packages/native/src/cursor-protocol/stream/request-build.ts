@@ -50,13 +50,19 @@ import {
   type UserMessage,
 } from "../proto/agent_pb.js";
 import { buildSelectedContextBlob, type CursorModelParameter } from "../client/cursor-wire.js";
-import { debugLog, requestDebugByBody } from "./debug-log.js";
+import { debugLog, lifecycleLog, requestDebugByBody } from "./debug-log.js";
 import {
   buildRootPromptMessages,
   encodeRootPromptMessage,
   isPromptHistoryEnabled,
   systemPromptRootMessage,
 } from "./root-prompt.js";
+import {
+  MAX_ACTIVE_BLOB_ENTRIES,
+  MAX_CONVERSATION_BLOB_BYTES,
+  RESERVED_LIVE_BLOB_ENTRIES,
+  RESERVED_LIVE_BLOB_BYTES,
+} from "./tuning.js";
 export {
   buildMcpToolDefinitions,
   isSlimToolsEnabled,
@@ -317,6 +323,64 @@ function uuidFromHash(hash: ReturnType<typeof createHash>): string {
   ].join("-");
 }
 
+/** Referenced live-store footprint of one completed turn's state blobs. */
+export interface TurnStateSize {
+  /** user message + turn structure + one per step (dedupe across turns is rare: ids embed toolCallId/turn index). */
+  entries: number;
+  bytes: number;
+}
+
+export interface TurnStateShedInput {
+  turnIds: Uint8Array[];
+  turnStateSizes: TurnStateSize[];
+  /** Never-shed overhead: system prompt, selected context, root prompt blobs. */
+  fixedEntries: number;
+  fixedBytes: number;
+  maxEntries: number;
+  maxBytes: number;
+}
+
+/**
+ * Keep the newest turn state that fits the live blob budget, shedding the oldest
+ * turns first. `turns` is state, not prompt — the model still sees every turn's
+ * text through root_prompt_messages_json, so a shed turn only thins what
+ * Cursor's server re-derives, never the conversation the model reads.
+ *
+ * This closes the last leg of the missing-turn-case failure: once a
+ * conversation's *working set* itself outgrew the store caps, every trim evicted
+ * a blob the request still referenced, the server got the empty miss answer and
+ * failed turn-structure validation, and markBlobMiss rotation could not recover
+ * because the rebuild was just as over budget. Shedding keeps every request
+ * servable; the fixed overhead (the prompt) is never shed, so when it alone
+ * exceeds the budget no request can be built and the caller must compact.
+ */
+export function shedTurnStateToFit(input: TurnStateShedInput): {
+  turnIds: Uint8Array[];
+  shedCount: number;
+} {
+  const { turnIds, turnStateSizes, fixedEntries, fixedBytes, maxEntries, maxBytes } = input;
+  if (turnIds.length !== turnStateSizes.length) {
+    throw new Error("turn ids and turn state sizes must align");
+  }
+  if (fixedEntries > maxEntries || fixedBytes > maxBytes) {
+    throw new Error(
+      "Cursor conversation history no longer fits the per-conversation blob budget " +
+        "(system prompt + replayed prompt alone exceed it). Run /compact or start a new session, then retry.",
+    );
+  }
+  let usedEntries = fixedEntries;
+  let usedBytes = fixedBytes;
+  let keepFrom = turnIds.length;
+  while (keepFrom > 0) {
+    const size = turnStateSizes[keepFrom - 1]!;
+    if (usedEntries + size.entries > maxEntries || usedBytes + size.bytes > maxBytes) break;
+    usedEntries += size.entries;
+    usedBytes += size.bytes;
+    keepFrom -= 1;
+  }
+  return { turnIds: turnIds.slice(keepFrom), shedCount: keepFrom };
+}
+
 /**
  * Stable identity for a completed turn's user message, so every rebuild of the
  * same transcript state re-uses the same message blob instead of minting a fresh
@@ -513,6 +577,14 @@ export interface BuildCursorRequestOptions {
   refreshSystemPrompt?: boolean;
   /** Absolute workspace directory; defaults to process.cwd(). */
   workspacePath?: string;
+  /**
+   * Live blob-store entry budget for referenced blobs before the oldest turn
+   * state is shed. Defaults to MAX_ACTIVE_BLOB_ENTRIES minus the trim headroom;
+   * tests shrink it to force shedding.
+   */
+  blobEntryBudget?: number;
+  /** Byte counterpart of blobEntryBudget. Defaults to the store cap minus headroom. */
+  blobByteBudget?: number;
 }
 
 export function normalizeImageInput(image: BuildCursorRequestImageInput): ParsedImageContent {
@@ -577,6 +649,8 @@ export function buildCursorRequest(
       currentImages,
       modelOrOptions.refreshSystemPrompt ?? false,
       modelOrOptions.workspacePath ?? "",
+      modelOrOptions.blobEntryBudget,
+      modelOrOptions.blobByteBudget,
     );
   }
 
@@ -612,6 +686,8 @@ export function buildCursorRequestFromParts(
   userImages: ParsedImageContent[] = [],
   refreshSystemPrompt = false,
   workspacePath = "",
+  blobEntryBudget: number = MAX_ACTIVE_BLOB_ENTRIES - RESERVED_LIVE_BLOB_ENTRIES,
+  blobByteBudget: number = MAX_CONVERSATION_BLOB_BYTES - RESERVED_LIVE_BLOB_BYTES,
 ): CursorRequestPayload {
   debugLog("cursor_request.build.start", {
     modelId,
@@ -632,9 +708,11 @@ export function buildCursorRequestFromParts(
     JSON.stringify({ role: "system", content: systemPrompt }),
   );
   const systemBlobId = storeAsBlob(systemBytes, blobStore);
-  const selectedCtxBlob = storeAsBlob(buildSelectedContextBlob([systemBlobId], "pi"), blobStore);
+  const selectedCtxBytes = buildSelectedContextBlob([systemBlobId], "pi");
+  const selectedCtxBlob = storeAsBlob(selectedCtxBytes, blobStore);
 
   const turnBlobIds: Uint8Array[] = [];
+  const turnStateSizes: TurnStateSize[] = [];
   for (const [turnIndex, turn] of turns.entries()) {
     const userMsg = createUserMessage(
       turn.userText,
@@ -642,8 +720,13 @@ export function buildCursorRequestFromParts(
       turn.userImages ?? [],
       turnUserMessageId(turnIndex, turn),
     );
-    const userMsgBlobId = storeAsBlob(toBinary(UserMessageSchema, userMsg), blobStore);
-    const stepBlobIds = turn.steps.map((s) => storeAsBlob(buildTurnStepBytes(s), blobStore));
+    const userMsgBytes = toBinary(UserMessageSchema, userMsg);
+    const userMsgBlobId = storeAsBlob(userMsgBytes, blobStore);
+    const stepBlobs = turn.steps.map((s) => {
+      const bytes = buildTurnStepBytes(s);
+      return { id: storeAsBlob(bytes, blobStore), bytes: bytes.byteLength };
+    });
+    const stepBlobIds = stepBlobs.map((step) => step.id);
 
     const agentTurn = create(AgentConversationTurnStructureSchema, {
       userMessage: userMsgBlobId,
@@ -654,9 +737,15 @@ export function buildCursorRequestFromParts(
     const turnStructure = create(ConversationTurnStructureSchema, {
       turn: { case: "agentConversationTurn", value: agentTurn },
     });
-    turnBlobIds.push(
-      storeAsBlob(toBinary(ConversationTurnStructureSchema, turnStructure), blobStore),
-    );
+    const structureBytes = toBinary(ConversationTurnStructureSchema, turnStructure);
+    turnBlobIds.push(storeAsBlob(structureBytes, blobStore));
+    turnStateSizes.push({
+      entries: 2 + stepBlobs.length,
+      bytes:
+        userMsgBytes.byteLength +
+        stepBlobs.reduce((total, step) => total + step.bytes, 0) +
+        structureBytes.byteLength,
+    });
   }
 
   // `turns` is state, not prompt: Cursor's server never renders it back into
@@ -672,20 +761,51 @@ export function buildCursorRequestFromParts(
         availableToolNamesFor(mcpTools),
       )
     : [systemPromptRootMessage(localToolPolicyText(mcpTools))];
-  const promptBlobIds = promptMessages.map((message) =>
-    storeAsBlob(encodeRootPromptMessage(message), blobStore),
-  );
+  let promptBlobBytes = 0;
+  const promptBlobIds = promptMessages.map((message) => {
+    const bytes = encodeRootPromptMessage(message);
+    promptBlobBytes += bytes.byteLength;
+    return storeAsBlob(bytes, blobStore);
+  });
   const rootPromptMessagesJson = [systemBlobId, ...promptBlobIds];
+
+  // Shed the oldest turn *state* when the referenced set outgrows the live
+  // store's budget. `turns` is state, not prompt: the model still sees every
+  // turn's text through root_prompt_messages_json, so this thins only what the
+  // server re-derives, and the shed blobs stay in the map for the checkpoint's
+  // own references until the LRU trim retires them.
+  const shed = shedTurnStateToFit({
+    turnIds: turnBlobIds,
+    turnStateSizes,
+    fixedEntries: 2 + promptMessages.length,
+    fixedBytes: systemBytes.byteLength + selectedCtxBytes.byteLength + promptBlobBytes,
+    maxEntries: blobEntryBudget,
+    maxBytes: blobByteBudget,
+  });
+  if (shed.shedCount > 0) {
+    lifecycleLog("turn_state_shed", {
+      turnCount: turnBlobIds.length,
+      shedTurns: shed.shedCount,
+      keptTurns: shed.turnIds.length,
+      entryBudget: blobEntryBudget,
+      byteBudget: blobByteBudget,
+    });
+    debugLog("native.turn_state_shed", {
+      turnCount: turnBlobIds.length,
+      shedTurns: shed.shedCount,
+      keptTurns: shed.turnIds.length,
+    });
+  }
 
   let conversationState;
   if (checkpoint) {
     conversationState = fromBinary(ConversationStateStructureSchema, checkpoint);
     conversationState.rootPromptMessagesJson = rootPromptMessagesJson;
-    conversationState.turns = turnBlobIds;
+    conversationState.turns = shed.turnIds;
   } else {
     conversationState = create(ConversationStateStructureSchema, {
       rootPromptMessagesJson,
-      turns: turnBlobIds,
+      turns: shed.turnIds,
       todos: [],
       pendingToolCalls: [],
       previousWorkspaceUris: [pathToFileURL(workspacePath || process.cwd()).href],
