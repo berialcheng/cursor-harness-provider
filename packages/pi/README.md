@@ -2,6 +2,8 @@
 
 Unofficial Cursor model access for Pi, backed by the shared cursor-harness runtime.
 
+A fixed `[harness]` identity block is prepended to every request's system prompt so the model knows it runs inside pi and that local actions execute through pi's permission gates (both streamSimple paths; host payload hooks still observe pristine payloads).
+
 Only after explicit installation approval, for a published version:
 ```sh
 pi install npm:@cursor-harness-provider/pi

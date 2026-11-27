@@ -13,6 +13,7 @@ import { CursorCatalog, type CursorRoute, type ModelParameter } from "./models.j
 import { PiEventWriter } from "./events.js";
 import { abortable, accountPartition, isRecord, safeError } from "./security.js";
 import { toNativeTranscript, validateTranscript, type NativeTranscript } from "./transcript.js";
+import { chainHarnessIdentityPayload, withHarnessIdentity } from "./harness-identity.js";
 import type { CompatAccess } from "./compat.js";
 
 export interface SessionIdentity { sessionId: string; workspace: string }
@@ -468,6 +469,8 @@ export class PiRustRuntime {
           // Newer Pi hosts (peer "*") may pass "required"; cursor-protocol keeps
           // receiving whatever the host selected, unfiltered by the pinned types.
           ...(options.toolChoice === undefined ? {} : { toolChoice: options.toolChoice as never }),
+          // The harness identity is prepended after the host payload hook.
+          onPayload: chainHarnessIdentityPayload(options.onPayload),
         });
         for await (const ev of piStream) {
           if (signal.aborted) break;
@@ -612,7 +615,9 @@ export class PiRustRuntime {
           timeoutMs: authTimeout, code: "CURSOR_HOOK_TIMEOUT", message: "Cursor payload hook timed out" }) : undefined;
         signal.throwIfAborted();
         if (known?.fenced) throw new Error("Cursor scope is fenced");
-        const { request, json } = requestAfterHook(original, replacement === undefined ? payload : replacement);
+        // Harness identity rides the validated request: applied after the host
+        // hook so a replacement cannot drop it, and never in action fingerprints.
+        const { request, json } = requestAfterHook(original, withHarnessIdentity(replacement === undefined ? payload : replacement));
         if (pin && (fingerprint(actionHistory(request).slice(0, pin.wireLength)) !== pin.wirePrefix ||
             JSON.stringify(actionHistory(request)) !== JSON.stringify(actionHistory(original)))) throw new Error("Cursor payload hook cannot rewrite a pending tool continuation");
         if (compat && stateless && request.toolChoice !== "none") throw new Error("Cursor compat tools require a stable sessionId");

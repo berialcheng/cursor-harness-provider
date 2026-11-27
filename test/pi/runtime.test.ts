@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AssistantMessageEvent, SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { AGENT_URL } from "../../packages/pi/src/constants.js";
+import { HARNESS_IDENTITY, chainHarnessIdentityPayload, injectHarnessIdentityPayload, withHarnessIdentity } from "../../packages/pi/src/harness-identity.js";
 import { PiRustRuntime } from "../../packages/pi/src/runtime.js";
 import { accountPartition, safeError } from "../../packages/pi/src/security.js";
 import { collect, context, deferred, env, FakeEngine, FakeStream, fakeAuth, finish, infrastructureNotices, jwt, model, setup, textEvents, tick, token } from "./fixtures.js";
@@ -156,7 +157,7 @@ describe("Pi request instrumentation", () => {
     const onResponse = vi.fn();
     expect((await runtime.streamSimple(model(), context(), { ...opts, onPayload, onResponse }).result()).stopReason).toBe("stop");
     expect(onPayload).toHaveBeenCalledOnce(); expect(onResponse).not.toHaveBeenCalled();
-    expect(JSON.parse(engine.start.mock.calls[0]![0]).prompt[0].content).toBe("replacement instructions"); runtime.shutdown();
+    expect(JSON.parse(engine.start.mock.calls[0]![0]).prompt[0].content).toBe(`${HARNESS_IDENTITY}\n\nreplacement instructions`); runtime.shutdown();
   });
   it.each(["scope", "modelId", "modelParameters", "maxMode", "workspace", "cacheDir", "agentUrl", "stateless"])("prevents a payload hook replacing protected %s", async key => {
     const { runtime, engine } = setup();
@@ -182,7 +183,7 @@ describe("Pi request instrumentation", () => {
     const result = await runtime.streamSimple(model(), context(), { ...opts,
       onPayload: payload => ({ ...(payload as object), prompt: [], tools: [] }) }).result();
     expect(result.stopReason).toBe("stop");
-    expect(JSON.parse(engine.start.mock.calls[0]![0])).toMatchObject({ prompt: [], tools: [] }); runtime.shutdown();
+    expect(JSON.parse(engine.start.mock.calls[0]![0])).toMatchObject({ prompt: [{ role: "system", content: HARNESS_IDENTITY }], tools: [] }); runtime.shutdown();
   });
   it("awaits structured provider events in order and isolates observer mutation", async () => {
     const { runtime, engine } = setup(); const handle = new FakeStream(); engine.streams.push(handle);
@@ -227,6 +228,66 @@ describe("Pi request instrumentation", () => {
     const stream = runtime.streamSimple(model(), context(), { ...opts, signal: abort.signal, onPayload: async () => { await gate.promise; } });
     await tick(); abort.abort();
     expect((await stream.result()).stopReason).toBe("aborted"); expect(engine.start).not.toHaveBeenCalled(); gate.resolve(); await tick(); runtime.shutdown();
+  });
+});
+
+describe("harness identity preamble", () => {
+  it("prepends the identity to the native start payload's system message", async () => {
+    const { runtime, engine } = setup([finish()]);
+    expect((await runtime.streamSimple(model(), context(), opts).result()).stopReason).toBe("stop");
+    const sent = JSON.parse(engine.start.mock.calls[0]![0]) as { prompt: Array<{ role: string; content: unknown }> };
+    expect(sent.prompt[0]!.role).toBe("system");
+    expect(sent.prompt[0]!.content).toBe(`${HARNESS_IDENTITY}\n\nfixture instructions`);
+    expect(sent.prompt[1]).toEqual({ role: "user", content: [{ type: "text", text: "hello" }] });
+    runtime.shutdown();
+  });
+  it("adds the identity when the prompt carries no system message", async () => {
+    const { runtime, engine } = setup([finish()]);
+    const bare = context({ systemPrompt: "", messages: [{ role: "user", content: "plain task", timestamp: 2 }] });
+    expect((await runtime.streamSimple(model(), bare, opts).result()).stopReason).toBe("stop");
+    const sent = JSON.parse(engine.start.mock.calls[0]![0]) as { prompt: Array<{ role: string; content: unknown }> };
+    expect(sent.prompt[0]).toEqual({ role: "system", content: HARNESS_IDENTITY });
+    expect(sent.prompt[1]).toEqual({ role: "user", content: [{ type: "text", text: "plain task" }] });
+    runtime.shutdown();
+  });
+  it("applies the identity after a host payload replacement", async () => {
+    const { runtime, engine } = setup();
+    const onPayload = (payload: unknown) => {
+      const request = payload as { prompt: Array<{ content: unknown }> };
+      expect(request.prompt[0]!.content).toBe("fixture instructions"); // the host hook sees the pristine prompt
+      return { ...(payload as object), prompt: [{ role: "system", content: "replacement instructions" }, { role: "user", content: [{ type: "text", text: "replacement" }] }] };
+    };
+    expect((await runtime.streamSimple(model(), context(), { ...opts, onPayload }).result()).stopReason).toBe("stop");
+    const sent = JSON.parse(engine.start.mock.calls[0]![0]) as { prompt: Array<{ content: unknown }> };
+    expect(sent.prompt[0]!.content).toBe(`${HARNESS_IDENTITY}\n\nreplacement instructions`);
+    runtime.shutdown();
+  });
+  it("withHarnessIdentity never mutates its input and passes non-objects through", () => {
+    const request = { scope: "s", prompt: [{ role: "user", content: [{ type: "text", text: "hi" }] }], tools: [] };
+    const out = withHarnessIdentity(request) as typeof request;
+    expect(out.prompt[0]).toEqual({ role: "system", content: HARNESS_IDENTITY });
+    expect(out.prompt[1]).toEqual(request.prompt[0]);
+    expect(out.scope).toBe("s");
+    expect(request.prompt).toHaveLength(1);
+    expect(withHarnessIdentity("opaque")).toBe("opaque");
+  });
+  it("injectHarnessIdentityPayload prepends to the direct-path body without mutation", () => {
+    const body = { messages: [{ role: "system", content: "fixture instructions" }, { role: "user", content: "hi" }], tools: [] };
+    const out = injectHarnessIdentityPayload(body) as typeof body;
+    expect(out.messages[0]!.content).toBe(`${HARNESS_IDENTITY}\n\nfixture instructions`);
+    expect(body.messages[0]!.content).toBe("fixture instructions");
+    expect(injectHarnessIdentityPayload(42)).toBe(42);
+  });
+  it("chainHarnessIdentityPayload runs the host hook first and injects on its result", async () => {
+    const seen: unknown[] = [];
+    const chained = chainHarnessIdentityPayload(async (payload: unknown) => { seen.push(payload); return undefined; });
+    const body = { messages: [{ role: "system", content: "fixture instructions" }] };
+    const out = await chained(body, model()) as typeof body;
+    expect(seen[0]).toBe(body);
+    expect(out.messages[0]!.content).toBe(`${HARNESS_IDENTITY}\n\nfixture instructions`);
+    const passthrough = chainHarnessIdentityPayload(undefined);
+    const injected = await passthrough({ messages: [{ role: "user", content: "hi" }] }, model()) as { messages: Array<{ role: string; content: unknown }> };
+    expect(injected.messages[0]).toEqual({ role: "system", content: HARNESS_IDENTITY });
   });
 });
 

@@ -59,7 +59,7 @@ describe("actual pi-ai compat facade with lifecycle-owned Cursor dispatch", () =
     const events = []; for await (const e of s) events.push(e.type);
     expect(events).toContain("text_delta"); expect((await s.result()).stopReason).toBe("stop");
     expect(payloads(h)[0]).toMatchObject({ modelId: "family", maxMode: true, modelParameters: expect.arrayContaining([{ id: "reasoning", value: "high" }]) });
-    expect(payloads(h)[0].prompt[0].content[0].type).toBe("file");
+    expect(payloads(h)[0].prompt[1].content[0].type).toBe("file");
   });
   it("fails ambiguous owners before either canonical auth or native I/O, but accepts exact parent identity", async () => {
     const a = host(), b = host();
