@@ -3,7 +3,7 @@ import { complete } from "@earendil-works/pi-ai/compat";
 import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { InMemoryCredentialStore, normalizeContext, Type, type ModelsStore, type ModelsStoreEntry } from "@earendil-works/pi-ai";
+import { InMemoryCredentialStore, normalizeContext, type ModelsStore, type ModelsStoreEntry } from "@earendil-works/pi-ai";
 import { createAgentSessionFromServices, createAgentSessionRuntime, createAgentSessionServices, ModelRuntime,
   SessionManager, SettingsManager, type CreateAgentSessionRuntimeFactory, type ExtensionAPI, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { createRustEngine, type RustEngine } from "@cursor-harness-provider/native";
@@ -18,7 +18,7 @@ class FixtureModelsStore implements ModelsStore {
   async delete() { await rm(this.path, { force: true }); }
 }
 const attach: ToolDefinition = { name: "attach_fixture", label: "Fixture attachment", description: "Return an authorized fixture image",
-  parameters: Type.Object({ value: Type.String() }), async execute() { return { content: [{ type: "image", data: png, mimeType: "image/png" }], details: {} }; } };
+  parameters: { type: "object", properties: { value: { type: "string" } }, required: ["value"] }, async execute() { return { content: [{ type: "image", data: png, mimeType: "image/png" }], details: {} }; } };
 const settings = (keepRecentTokens?: number) => SettingsManager.inMemory({ retry: { enabled: false }, compaction: { enabled: false, ...(keepRecentTokens !== undefined ? { keepRecentTokens } : {}) },
   defaultProvider: "cursor", defaultModel: "auto", defaultThinkingLevel: "off", cacheWarming: "off" });
 const emptyResources = { noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
@@ -75,7 +75,7 @@ describe("actual Pi SDK1.4, native Rust, isolated local H2", () => {
       expect(user.value.userMessage!.selectedContext!.selectedImages[0]!.dataOrBlobId).toEqual({ case: "data", value: Buffer.from(png, "base64") });
       session.setThinkingLevel("max"); await session.prompt("Reasoning max is not Max Mode");
       expect(server.runs[1]!.requestedModel).toMatchObject({ maxMode: false, parameters: [{ id: "reasoning", value: "max" }, { id: "context", value: "200k" }] });
-      const extended = models.getModel("cursor", "family-1m-max-mode-high-thinking-fast")!;
+      const extended = models.getModel("cursor", "family-1m-mm-thinking-fast")!;
       expect(extended.contextWindow).toBe(1000000); await session.setModel(extended); session.setThinkingLevel("high");
       await session.prompt("Use only this advertised extended variant");
       expect(server.runs[2]!.requestedModel).toMatchObject({ maxMode: true, parameters: [
@@ -135,7 +135,7 @@ describe("actual Pi SDK1.4, native Rust, isolated local H2", () => {
       await h.runtime.session.prompt("MAIN_COMPAT_ISOLATION");
       const parentScope = h.requests[1]!.scope;
       const initial = { role: "user" as const, content: "TEST_USE_TOOL through compat", timestamp: 2 };
-      const tool = { name: "attach_fixture", description: "Host permission decision required", parameters: Type.Object({ value: Type.String() }) };
+      const tool = { name: "attach_fixture", description: "Host permission decision required", parameters: { type: "object", properties: { value: { type: "string" } }, required: ["value"] } };
       const sessionId = "compat-tool-fixture";
       const first = await complete(selected, normalizeContext({ tools: [tool], messages: [initial] }), { sessionId });
       expect(first.stopReason).toBe("toolUse");

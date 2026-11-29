@@ -170,13 +170,13 @@ describe("Pi native refresh lifecycle (fixture runtime only)", () => {
     const f = setup(undefined, { env: () => shortEnv }), late = deferred<{ accessToken: string; source: string } | undefined>();
     f.system.mockReturnValueOnce(late.promise);
     try {
-      const pending = f.runtime.streamSimple(model(), context()).result();
+      const pending = f.runtime.streamSimple(model(), context(), { sessionId: "session-a" }).result();
       await vi.advanceTimersByTimeAsync(10);
       expect(await pending).toMatchObject({ stopReason: "error", errorMessage: expect.stringContaining("authentication timed out") });
       expect(f.createEngine).not.toHaveBeenCalled(); expect(f.engine.start).not.toHaveBeenCalled();
       expect(f.runtime.doctor()).toContain("activeRequests=0"); expect(vi.getTimerCount()).toBe(0);
       late.resolve({ accessToken: jwt("fixture-a", "late"), source: "late fixture" }); await flush(); expect(f.engine.start).not.toHaveBeenCalled();
-      const result = await f.runtime.streamSimple(model(), context(), { apiKey: jwt("fixture-b") }).result();
+      const result = await f.runtime.streamSimple(model(), context(), { apiKey: jwt("fixture-b"), sessionId: "session-a" }).result();
       expect(result.stopReason).toBe("stop"); expect(f.engine.start).toHaveBeenCalledOnce(); expect(f.engine.start.mock.calls[0]![1]).toBe(jwt("fixture-b"));
       expect(vi.getTimerCount()).toBe(0);
     } finally { f.runtime.shutdown(); }
@@ -186,7 +186,7 @@ describe("Pi native refresh lifecycle (fixture runtime only)", () => {
     const f = setup([{ type: "native-token-refresh" }], { resolveAuth, env: () => shortEnv }), native = f.engine.streams[0] as FakeStream;
     const parent = new AbortController();
     try {
-      const pending = f.runtime.streamSimple(model(), context(), { apiKey: token, signal: parent.signal }).result();
+      const pending = f.runtime.streamSimple(model(), context(), { apiKey: token, signal: parent.signal, sessionId: "session-a" }).result();
       await vi.advanceTimersByTimeAsync(9); expect(resolveAuth).toHaveBeenCalledOnce(); parent.abort();
       expect((await pending).stopReason).toBe("aborted");
       late.reject(new Error("late fixture auth failure")); await flush();

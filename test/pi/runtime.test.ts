@@ -86,16 +86,21 @@ describe("session-owned Rust stream adapter", () => {
     expect(events.map(e => e.type)).toEqual(["error"]); expect(await stream.result()).toMatchObject({ stopReason: "aborted", errorMessage: expect.any(String) });
     expect(createEngine).not.toHaveBeenCalled(); expect(system).not.toHaveBeenCalled(); runtime.shutdown();
   });
-  it("cancels a late start promise and removes a stateless scope only after the late receiver exists", async () => {
+  it("cancels a late start receiver, but an aborted compat one-shot keeps its fence", async () => {
     const { runtime, engine } = setup(); const pending = deferred<FakeStream>(), handle = new FakeStream();
     engine.start.mockImplementationOnce(() => pending.promise);
     const abort = new AbortController();
-    const stream = runtime.streamSimple(model(), context(), { apiKey: token, signal: abort.signal });
+    // Stateless engine-bridge semantics live in the compat dispatcher (streamSimple's
+    // stateless default is the direct path since 340e9e9).
+    const stream = runtime.streamCompat(model(), context(), { apiKey: token, signal: abort.signal }, "late-start-owner", async () => ({ apiKey: token }));
     await tick(); expect(engine.start).toHaveBeenCalledOnce(); abort.abort();
     expect((await stream.result()).stopReason).toBe("aborted");
     expect(engine.remove).not.toHaveBeenCalled();
     pending.resolve(handle); await tick();
-    expect(handle.cancel).toHaveBeenCalledOnce(); expect(engine.remove).toHaveBeenCalledOnce();
+    expect(handle.cancel).toHaveBeenCalledOnce();
+    // The aborted one-shot may have exposed progress before the abort, so its scope
+    // fence is deliberately retained instead of removed; the late receiver is cancelled.
+    expect(engine.remove).not.toHaveBeenCalled();
     expect(handle.nextEvent).not.toHaveBeenCalled(); runtime.shutdown();
   });
   it("aborts a pending nextEvent and idempotently shuts down its owned engine", async () => {
@@ -111,7 +116,7 @@ describe("session-owned Rust stream adapter", () => {
   it("removes each successful auxiliary scope, but retains a chat checkpoint for host tool results", async () => {
     const { runtime, engine } = setup();
     await runtime.streamSimple(model(), context(), opts).result(); await tick(); expect(engine.remove).not.toHaveBeenCalled();
-    await runtime.streamSimple(model(), context(), { ...opts, cacheRetention: "none" }).result(); await tick();
+    await runtime.streamCompat(model(), context(), { apiKey: token }, "auxiliary-owner", async () => ({ apiKey: token })).result(); await tick();
     expect(engine.remove).toHaveBeenCalledOnce(); runtime.shutdown();
   });
   it("keeps host/account/model/workspace/session/request-kind identities separate", async () => {
@@ -122,7 +127,7 @@ describe("session-owned Rust stream adapter", () => {
     const account = await run({ ...opts, apiKey: jwt("fixture-b") }); expect(account.scope).not.toBe(a.scope);
     const otherSession = await run({ ...opts, sessionId: "other-session" }); expect(otherSession.scope).not.toBe(a.scope); expect(otherSession.stateless).toBe(false);
     const sameChild = await run({ ...opts, sessionId: "other-session" }); expect(sameChild.scope).toBe(otherSession.scope);
-    await runtime.streamSimple(model(), context(), { ...opts, cacheRetention: "none" }).result();
+    await runtime.streamCompat(model(), context(), { apiKey: token }, "summary-owner", async () => ({ apiKey: token })).result();
     const summary = JSON.parse(engine.start.mock.calls.at(-1)![0]); expect(summary.scope).not.toBe(a.scope); expect(summary.stateless).toBe(true);
     expect(a.scope).toMatch(/^[0-9a-f]{64}$/); expect(a.cacheDir).toContain("/pi/rust-sessions-v1");
     const openCodeScope = createOtherHostScope(); expect(a.scope).not.toBe(openCodeScope);
@@ -297,7 +302,7 @@ describe("Pi inference routing and unsupported controls", () => {
     [{ CURSOR_AGENT_URL: "http://127.0.0.1:9101" }, "http://127.0.0.1:9101"],
     [{ CURSOR_AGENT_URL: "http://127.0.0.1:9101", PI_CURSOR_AGENT_URL: "http://127.0.0.1:9102" }, "http://127.0.0.1:9102"],
   ] as const)("uses the canonical agent route or scoped URL overrides, never the OAuth api2 default", async (overrides, expected) => {
-    const environment = { PI_CURSOR_SYSTEM_CREDENTIALS: "0", PI_CURSOR_CACHE_DIR: "/tmp/pi-cursor-fixture", ...overrides };
+    const environment = { PI_CURSOR_SYSTEM_CREDENTIALS: "0", PI_CURSOR_CACHE_DIR: "/tmp/pi-cursor-fixture", PI_CURSOR_CHAT: "1", ...overrides };
     const before = { pi: process.env.PI_CURSOR_AGENT_URL, cursor: process.env.CURSOR_AGENT_URL };
     const { runtime, engine } = setup(undefined, { env: () => environment });
     const chosen = { ...model(), baseUrl: AGENT_URL };

@@ -36,7 +36,11 @@ describe("Pi reliability regressions", () => {
     expect(JSON.parse(engine.start.mock.calls[1]![0]).scope).toBe(child.scope);
     await runtime.streamSimple(model(), context(), options).result();
     expect(JSON.parse(engine.start.mock.calls[2]![0]).scope).not.toBe(child.scope);
-    await runtime.streamSimple(model(), context(), { ...childOptions, cacheRetention: "none" }).result(); await tick();
+    // Stateless one-shot semantics live in the compat dispatcher since streamSimple's
+    // stateless default moved to the direct path (340e9e9).
+    const oneShot = await runtime.streamCompat(model(), context(), { apiKey: token }, "btw-child-owner", async () => ({ apiKey: token })).result();
+    await tick();
+    expect(oneShot.stopReason).toBe("stop");
     expect(JSON.parse(engine.start.mock.calls[3]![0])).toMatchObject({ stateless: true }); expect(engine.remove).toHaveBeenCalledOnce();
     runtime.shutdown();
   });
@@ -53,10 +57,13 @@ describe("Pi reliability regressions", () => {
   it("restores non-auto and structured routes from Pi's persisted context across a fresh runtime, without native/auth work", async () => {
     const first = setup(); first.engine.listModels.mockResolvedValue(JSON.stringify(parameterizedCatalog));
     const online = refreshContext(undefined, true); await first.runtime.refreshModels(online.context);
-    expect(online.stored!.models.some(m => m.id === "family-high")).toBe(true);
+    // Effort variants merge into the family row; high stays reachable via the thinking level map.
+    const storedFamily = online.stored!.models.find(m => m.id === "family")!;
+    expect(storedFamily.thinkingLevelMap).toMatchObject({ high: "high" });
     expect(JSON.stringify(online.stored)).not.toContain(token); first.runtime.shutdown();
     const second = setup(), offline = refreshContext(online.stored);
-    expect((await second.runtime.refreshModels(offline.context)).map(m => m.id)).toContain("family-high");
+    const restoredFamily = (await second.runtime.refreshModels(offline.context)).find(m => m.id === "family")!;
+    expect(restoredFamily.thinkingLevelMap).toMatchObject({ high: "high" });
     expect(second.createEngine).not.toHaveBeenCalled(); expect(second.system).not.toHaveBeenCalled();
     expect((await second.runtime.streamSimple(model("family"), context(), { ...options, reasoning: "high" }).result()).stopReason).toBe("stop");
     expect(JSON.parse(second.engine.start.mock.calls[0]![0])).toMatchObject({ modelId: "family", maxMode: false,

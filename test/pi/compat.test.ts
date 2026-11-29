@@ -52,8 +52,8 @@ describe("actual pi-ai compat facade with lifecycle-owned Cursor dispatch", () =
       credential: { type: "api_key", key: token }, baseUrl: env.PI_CURSOR_AGENT_URL,
       publish: async ({ update }: any) => { update?.(); return true; },
     } as any);
-    const selected = { ...baseModel(), ...definitions.find(m => m.id === "family-1m-max-mode-high-thinking-fast") } as Model<Api>;
-    expect(selected.id).toBe("family-1m-max-mode-high-thinking-fast");
+    const selected = { ...baseModel(), ...definitions.find(m => m.id === "family-1m-mm-thinking-fast") } as Model<Api>;
+    expect(selected.id).toBe("family-1m-mm-thinking-fast");
     const image = context({ messages: [{ role: "user", content: [{ type: "image", data: "aGk=", mimeType: "image/png" }], timestamp: 1 }] });
     const s = streamSimple(selected, image, { reasoning: "high" });
     const events = []; for await (const e of s) events.push(e.type);

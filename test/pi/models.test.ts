@@ -25,15 +25,21 @@ describe("Rust-enriched model catalog (metadata conversion only)", () => {
   it("uses the advertised logical model name with exact context/fast/thinking sets, keeping reasoning:max and Max Mode distinct", () => {
     const catalog = new CursorCatalog(), definitions = catalog.apply(JSON.stringify(parameterizedCatalog), "a");
     const ids = definitions.map(m => m.id);
-    expect(ids).toEqual(expect.arrayContaining(["auto", "family", "family-none", "family-high", "family-max", "family-1m-max-mode-high-thinking-fast"]));
+    // Effort variants merge into the base row (dedupDefinitions); the extended
+    // max-mode variant keeps its own row, renamed -mm to stay distinct from effort=max.
+    expect(ids).toEqual(expect.arrayContaining(["auto", "family", "family-1m-mm-thinking-fast"]));
+    expect(ids).not.toContain("family-none"); expect(ids).not.toContain("family-high");
+    expect(ids).not.toContain("family-max"); expect(ids).not.toContain("family-low");
+    expect(ids).not.toContain("family-max-mode-high");
+    // The merged base row keeps every effort reachable through the thinking level map.
+    expect(definitions.find(m => m.id === "family")!.thinkingLevelMap).toMatchObject({ off: "none", high: "high", max: "max" });
     expect(catalog.route("family", "high")).toEqual({ modelId: "family", maxMode: false, supportsImages: true, effort: "high",
       modelParameters: [{ id: "reasoning", value: "high" }, { id: "context", value: "200k" }] });
     expect(catalog.route("family", "max")).toMatchObject({ maxMode: false, effort: "max" });
     const extended = catalog.route("family-1m-max-mode-high-thinking-fast", "high");
     expect(extended).toMatchObject({ maxMode: true, modelParameters: parameterizedCatalog[0]!.parameterized!.variants[3]!.parameters });
-    expect(definitions.find(m => m.id === "family-1m-max-mode-high-thinking-fast")).toMatchObject({ contextWindow: 1000000, input: ["text", "image"] });
+    expect(definitions.find(m => m.id === "family-1m-mm-thinking-fast")).toMatchObject({ contextWindow: 1000000, input: ["text", "image"] });
     expect(() => catalog.route("family-1m-max-mode-high-thinking-fast", "low")).toThrow(/does not advertise/);
-    expect(ids).not.toContain("family-low"); expect(ids).not.toContain("family-max-mode-high");
     expect(() => catalog.route("family-1m-high")).toThrow(/catalog/);
   });
   it("reserves the basic selection for the advertised default even when that default is in a later group", () => {
@@ -51,8 +57,11 @@ describe("Rust-enriched model catalog (metadata conversion only)", () => {
     const catalog = new CursorCatalog();
     const models = catalog.apply(JSON.stringify([{ id: "metadata", metadataOnly: true,
       parameterized: { name: "metadata", supportsMaxMode: true, variants: [{ parameters: [{ id: "effort", value: "low" }], isMaxMode: false }] } }]), "a");
-    expect(models.map(m => m.id)).toEqual(expect.arrayContaining(["metadata", "metadata-low", "auto"]));
+    // The low variant merges into the metadata row; no Max cross-product or extra rows appear.
+    expect(models.map(m => m.id)).toEqual(expect.arrayContaining(["metadata", "auto"]));
+    expect(models.some(m => m.id === "metadata-low")).toBe(false);
     expect(models.some(m => m.id.includes("max-mode"))).toBe(false);
+    expect(models.find(m => m.id === "metadata")!.thinkingLevelMap).toMatchObject({ low: "low" });
     expect(catalog.route("metadata")).toMatchObject({ modelId: "metadata", maxMode: false, modelParameters: [{ id: "effort", value: "low" }] });
     expect(() => catalog.apply(JSON.stringify([{ id: "not-runnable", metadataOnly: true }]), "a")).toThrow(/no supported/);
   });
@@ -73,11 +82,15 @@ describe("Rust-enriched model catalog (metadata conversion only)", () => {
         parameters: [{ id: "reasoning", value }], isMaxMode: false, isDefaultNonMaxConfig: value === "empty",
       })) } }]), "a");
       const exact = definitions.filter(m => !["family", "auto"].includes(m.id));
-      expect(exact).toHaveLength(values.length);
-      const ids = new Set(exact.map(m => m.id)); expect(ids.size).toBe(values.length);
+      // The readable none sibling merges into the published family row; the opaque
+      // encodings must survive as unique exact rows.
+      expect(exact).toHaveLength(values.length - 1);
+      const ids = new Set(exact.map(m => m.id)); expect(ids.size).toBe(values.length - 1);
       const routes = Object.fromEntries(exact.map(m => [m.id, catalog.route(m.id).modelParameters![0]!.value]));
-      expect(Object.values(routes).sort()).toEqual([...values].sort());
+      expect(Object.values(routes).sort()).toEqual(values.filter(value => value !== "none").sort());
       expect(catalog.route("family").modelParameters![0]!.value).toBe("empty");
+      // The none sibling stays routable by its exact id even though it merges out of the list.
+      expect(catalog.route("family-none").modelParameters![0]!.value).toBe("none");
       return routes;
     };
     expect(build(values)).toEqual(build([...values].reverse()));
