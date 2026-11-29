@@ -1,62 +1,20 @@
 /**
- * Domain enums for pi-cursor.
+ * Domain enums for the cursor-protocol layer.
  *
- * Strongly-typed TypeScript enums for provider constants, credentials,
- * reasoning levels, transport states, and drift signals.
+ * Only constants with live consumers remain here; the legacy pi-extension
+ * credential/provider constants were removed with the extension entry they
+ * served (2026-11-28 cleanup of the pre-refactor wiring).
  */
 
-/** Credential origin in the resolution cascade. */
-export enum CredentialSource {
-  Env = "env",
-  CliKeychain = "cli_keychain",
-  CliKeychainRefresh = "cli_keychain_refresh",
-  IdeVscdb = "ide_vscdb",
-  IdeVscdbRefresh = "ide_vscdb_refresh",
-  PiOAuth = "pi_oauth",
-  PiOAuthRefresh = "pi_oauth_refresh",
-  None = "none",
-}
-
-export type CredentialSourceType = `${CredentialSource}`;
-
-/** Policy for system credential harvesting (Keychain, state.vscdb, WSL). */
-export enum SystemCredentialPolicy {
-  Allow = "allow",
-  Deny = "deny",
-}
-
-export type SystemCredentialPolicyType = `${SystemCredentialPolicy}`;
-
 /** Reasoning effort levels recognized by Pi AI. */
-export enum ThinkingLevel {
-  Off = "off",
-  Minimal = "minimal",
-  Low = "low",
-  Medium = "medium",
-  High = "high",
-  XHigh = "xhigh",
-  Max = "max",
-}
-
-export type PiThinkingLevel = `${ThinkingLevel}`;
-
-/** Stream output block types for native streaming. */
-export enum StreamBlockKind {
-  Text = "text",
-  Thinking = "thinking",
-}
-
-export type NativeBlockKind = `${StreamBlockKind}`;
-
-/** Recovery decisions when encountering bridge death or tool continuation. */
-export enum RecoveryKind {
-  ActiveBridge = "active_bridge",
-  RebuildFullHistory = "rebuild_full_history",
-  Skip = "skip",
-  Error = "error",
-}
-
-export type RecoveryDecisionKind = `${RecoveryKind}`;
+export type PiThinkingLevel =
+  | "off"
+  | "minimal"
+  | "low"
+  | "medium"
+  | "high"
+  | "xhigh"
+  | "max";
 
 /** Wire protocol drift signal categories. */
 export enum DriftKind {
@@ -92,11 +50,4 @@ export type TransportFailureKindType = `${TransportFailureKind}`;
 export enum ConnectFlag {
   None = 0,
   EndStream = 0b00000010,
-}
-
-/** Provider identifier and API source constants. */
-export enum ProviderConstant {
-  ProviderId = "cursor",
-  NativeApi = "cursor-native",
-  Source = "pi-cursor",
 }

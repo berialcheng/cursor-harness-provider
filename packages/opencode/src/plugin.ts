@@ -2,7 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import type { Plugin, Model, Provider, Integration, Credential } from "@opencode/plugin";
 import { createNativeModel, PROVIDER_ID, PACKAGE_ID, SESSION_HEADER, WORKSPACE_HEADER, REQUEST_KIND_HEADER, type NativeModelOptions } from "./model.js";
 import { createRustEngine } from "@cursor-harness-provider/native";
-import { createCursorAuthClient, type CursorCredentials, getTokenExpiry, FALLBACK_MODELS, processModels, type CursorModel, type ProcessedModel } from "@cursor-harness-provider/native";
+import { createCursorAuthClient, type CursorCredentials, getTokenExpiry, FALLBACK_MODELS, FALLBACK_AUTO_MODEL, buildRawModelLookup, processModels, type CursorModel, type ProcessedModel } from "@cursor-harness-provider/native";
+import type { CursorNativeModelRouting } from "@cursor-harness-provider/native";
 
 const providerID = PROVIDER_ID as Provider.ID;
 const integrationID = PROVIDER_ID as Integration.ID;
@@ -35,13 +36,22 @@ export function catalogModel(model: ProcessedModel): Model.Info {
   }
   return {
     id: model.id as Model.ID,
-    modelID: (model.requestedModelId ?? model.id) as Model.ID,
+    // The selectable id is also the SDK model id: the engine bridge keys its
+    // routing (getRoutingFor) by this same id, so a parameterized row resolves
+    // to (requestedModelId, parameters, maxMode) through the routing map rather
+    // than silently sending the base server id without its parameters.
+    modelID: model.id as Model.ID,
     providerID,
     name: model.name,
     capabilities: { tools: true, input: model.supportsImages !== false ? ["text", "image"] : ["text"], output: ["text"], temperature: false },
     limit: { context: model.contextWindow, output: model.maxTokens },
     variants, status: "active", enabled: true, time: { released: 0 }, cost: [],
   };
+}
+
+/** The pre-discovery "auto" row, mapped from the shared fallback definition. */
+export function fallbackAutoModel(): ProcessedModel {
+  return { ...FALLBACK_AUTO_MODEL, supportsEffort: false } as ProcessedModel;
 }
 
 /** No CLI invocation, API proxy, global registry patch, or dependency on Pi. */
@@ -59,12 +69,22 @@ const plugin: Plugin.Plugin = {
     const autoInventory = (): ProcessedModel[] => {
       // Use FALLBACK_MODELS (from cursor-protocol's bundled catalog.json), then
       // dedup effort variants so users see clean model IDs (e.g. cursor-grok-4.5
-      // instead of cursor-grok-4.5-high/low/medium as separate models).
+      // instead of cursor-grok-4.5-high/low/medium as separate models). The
+      // "auto" row comes from the shared constant so it cannot drift from Pi's.
       const fallback = directCatalogModels(FALLBACK_MODELS as CursorModel[]);
-      const auto: ProcessedModel = { id: "auto", name: "Auto (Cursor)", reasoning: false, contextWindow: 200000, maxTokens: 8192, supportsImages: true, supportsEffort: false } as ProcessedModel;
-      return [auto, ...fallback.filter(m => m.id !== "auto")];
+      return [fallbackAutoModel(), ...fallback.filter(m => m.id !== "auto")];
     };
     let inventory: ProcessedModel[] = autoInventory();
+    // The engine bridge routes by catalog entry: model id → { effort → wire
+    // route }. Rebuilt whenever the inventory object changes, so catalog
+    // refreshes never serve a stale routing map.
+    let routingCache: { inventory: ProcessedModel[]; routes: Map<string, Record<string, CursorNativeModelRouting>> } | undefined;
+    const getRoutingFor = (modelId: string): Record<string, CursorNativeModelRouting> | undefined => {
+      if (!routingCache || routingCache.inventory !== inventory) {
+        routingCache = { inventory, routes: buildRawModelLookup(inventory) };
+      }
+      return routingCache.routes.get(modelId);
+    };
     let inventoryIdentity: string | undefined;
     let generation = 0;
     let stopped = false;
@@ -157,7 +177,7 @@ const plugin: Plugin.Plugin = {
       await track(ctx.aisdk.hook("sdk", event => {
         if (event.model.providerID !== providerID || event.package !== PACKAGE_ID) return;
         event.sdk = { languageModel(modelId: string) {
-          return createNativeModel({ modelId, workspace, bindAccessToken, engine,
+          return createNativeModel({ modelId, workspace, bindAccessToken, engine, getRoutingFor,
             getAccessToken: async options => (await bindAccessToken())(options) });
         } };
       }, { providerID }));

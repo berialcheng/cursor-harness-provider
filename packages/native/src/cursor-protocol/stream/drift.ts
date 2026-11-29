@@ -17,7 +17,6 @@
  * cases* are the ones that strand a turn — `kind` keeps them distinguishable.
  */
 import { lifecycleLog } from "./debug-log.js";
-import { setLastDriftSignal } from "../diagnostics/diagnostics.js";
 import { DriftKind, type DriftKindType } from "../types/enums.js";
 
 export { DriftKind, type DriftKindType } from "../types/enums.js";
@@ -81,7 +80,6 @@ export function recordDriftSignal(
     detail: normalized,
     stranding: STRANDING_KINDS.has(kind as DriftKind),
   });
-  setLastDriftSignal(`${kind}:${normalized}`);
 }
 
 /**

@@ -269,6 +269,14 @@ export interface CursorNativeStreamConfig {
   getAccessToken: (options?: { forceRefresh?: boolean }) => Promise<string>;
   getNoReasoningEffortByModelId?(): Map<string, string>;
   getRawModelRoutingByModelId?(): Map<string, Record<string, CursorNativeModelRouting>>;
+  /**
+   * Explicit agent endpoint override for this stream, caller-validated
+   * (HTTPS, or loopback HTTP; no credentials). Without it the wire falls back
+   * to getCursorAgentUrl()'s chain (host env → Cursor CLI config → default).
+   * Must stay stable for one session/bridgeKey: Run bridges are pooled by
+   * bridgeKey and idle reuse assumes a single endpoint per key.
+   */
+  agentUrl?: string;
 }
 
 export type CursorNativeStreamOptions = SimpleStreamOptions & {
@@ -347,4 +355,6 @@ export interface NativeStreamAttemptInput {
   conversationId?: string;
   maxMode?: boolean;
   cursorModelParameters?: CursorModelParameter[];
+  /** Explicit agent endpoint for the Run bridge; see CursorNativeStreamConfig.agentUrl. */
+  agentUrl?: string;
 }

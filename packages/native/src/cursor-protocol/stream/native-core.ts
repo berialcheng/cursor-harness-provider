@@ -118,7 +118,6 @@ export {
   type CursorCatalog,
   type CursorModel,
 } from "./model-discovery.js";
-export { readCachedCatalog } from "./model-cache.js";
 import {
   activeBridges,
   cleanupBridge,
@@ -183,12 +182,6 @@ import {
   formatCursorErrorDetail,
   isAuthErrorMessage,
 } from "./protocol.js";
-import {
-  setLastIdleTimeout,
-  setLastRecoverySkipReason,
-  setLastRequestSize,
-  setLastStreamEvent,
-} from "../diagnostics/diagnostics.js";
 
 // ── Types ──
 //
@@ -345,6 +338,7 @@ export function createCursorNativeStream(
           options as CursorNativeStreamOptions | undefined,
           writer,
           nextDebugRequestId(),
+          config,
           config.getAccessToken,
         );
       });
@@ -363,6 +357,7 @@ async function handleCursorNativeRequest(
   options: CursorNativeStreamOptions | undefined,
   writer: NativeStreamWriter,
   requestId: string,
+  config: CursorNativeStreamConfig,
   getAccessToken?: (options?: { forceRefresh?: boolean }) => Promise<string>,
 ): Promise<void> {
   let parsedMessages: ParsedMessages;
@@ -399,7 +394,6 @@ async function handleCursorNativeRequest(
     !systemPromptHasSessionMemory(systemPrompt);
   const effectiveSystemPrompt = dropSystemPrompt ? PI_IDENTITY_ONLY : systemPrompt;
   if (omitToolsForTrivialTurn) {
-    setLastStreamEvent("tools_omitted_trivial_turn");
     lifecycleLog("tools_omitted", {
       requestId,
       reason: "trivial_conversational_turn",
@@ -468,7 +462,6 @@ async function handleCursorNativeRequest(
           storedFingerprint: activeBridge.historyFingerprint,
           currentFingerprint: currentHistoryFingerprint,
         });
-        setLastStreamEvent("active_bridge_history_mismatch");
       }
       if (activeBridge.bridge.alive && historyMatches) {
         handleNativeToolResultResume(
@@ -487,6 +480,7 @@ async function handleCursorNativeRequest(
             maxMode,
             cursorModelParameters: body.cursor_model_parameters ?? [],
             getAccessToken,
+            agentUrl: config.agentUrl,
           },
           writer,
           options,
@@ -508,7 +502,6 @@ async function handleCursorNativeRequest(
       convKey,
     });
     if (decision.kind === "recover") {
-      setLastStreamEvent("recovered_via_checkpoint");
       debugLog("bridge.recovered_via_checkpoint", {
         requestId,
         bridgeKey,
@@ -556,6 +549,7 @@ async function handleCursorNativeRequest(
         completedTurns: turns,
         requestTurns,
         currentTurn: recoveredCurrentTurn,
+        agentUrl: config.agentUrl,
         // The recovered turn is synthetic. The checkpoint this stream leaves is recorded against
         // Pi's own turn, so that Pi's next request still matches it.
         ...(inFlightTurn
@@ -579,7 +573,6 @@ async function handleCursorNativeRequest(
       return;
     }
     if (decision.kind === "rebuild_full_history") {
-      setLastStreamEvent("rebuild_full_history");
       logFullHistoryRebuild("native.rebuild_full_history", {
         requestId,
         bridgeKey,
@@ -622,6 +615,7 @@ async function handleCursorNativeRequest(
         convKey,
         completedTurns: rebuiltCompletedTurns,
         currentTurn: recoveredCurrentTurn,
+        agentUrl: config.agentUrl,
         clientTranscript: recoveredTranscript(
           decision.completedTurns,
           withToolResults(decision.inFlightTurn, decision.toolResults),
@@ -638,8 +632,6 @@ async function handleCursorNativeRequest(
       });
       return;
     }
-    setLastRecoverySkipReason(decision.reason);
-    setLastStreamEvent(`recovery_skipped:${decision.reason}`);
     debugLog("bridge.recovery_skipped", {
       requestId,
       bridgeKey,
@@ -736,7 +728,6 @@ async function handleCursorNativeRequest(
     `userChars=${size.userChars} tools=${size.toolCount} toolJsonChars=${size.toolJsonChars} ` +
     `mcpSchemaBytes=${size.mcpSchemaBytes} requestBytes=${size.requestBytes} ` +
     `blobBytes=${size.blobBytes} wireBytes=${size.wireBytes} turns=${size.turnCount}`;
-  setLastRequestSize(sizeSummary);
   lifecycleLog("request_size", {
     requestId,
     bridgeKey: bridgeKeyPrefix(bridgeKey),
@@ -765,6 +756,7 @@ async function handleCursorNativeRequest(
     convKey,
     completedTurns: turns,
     currentTurn,
+    agentUrl: config.agentUrl,
     writer,
     options,
     requestId,
@@ -886,11 +878,6 @@ function writeNativeStream(
         emittedUserVisibleContent,
         hasCheckpoint: !!checkpointRef.current,
       });
-      setLastIdleTimeout({
-        timeoutMs: parkedExecCase === undefined ? streamIdleTimeoutMs : parkTimeoutMs,
-        attempt,
-        event: parkedExecCase === undefined ? "idle_timeout" : "park_timeout",
-      });
       persistAbortedConversationState(
         convKey,
         checkpointRef.current,
@@ -940,7 +927,6 @@ function writeNativeStream(
           hasCheckpoint: !!checkpointRef.current,
           emittedUserVisibleContent,
         });
-        setLastStreamEvent("idle_recovery_before_retry");
         try {
           if (idleRetry.restart(attempt, restartContext)) return;
         } catch (error) {
@@ -970,7 +956,6 @@ function writeNativeStream(
           hasCheckpoint: !!checkpointRef.current,
           emittedUserVisibleContent,
         });
-        setLastStreamEvent("idle_retry");
         try {
           if (idleRetry.restart(nextAttempt, restartContext)) return;
         } catch (error) {
@@ -1496,7 +1481,6 @@ function writeNativeStream(
             hasCheckpoint: !!checkpointRef.current,
             emittedUserVisibleContent,
           });
-          setLastStreamEvent(`transport_retry:${failure.kind}`);
           if (failure.kind === TransportFailureKind.RateLimit) {
             const stored = conversationStates.get(convKey);
             if (stored) {
@@ -1584,6 +1568,8 @@ interface ResumeContext {
   maxMode: boolean;
   cursorModelParameters: CursorModelParameter[];
   getAccessToken?: (options?: { forceRefresh?: boolean }) => Promise<string>;
+  /** Endpoint the active bridge was opened against, for rebuilt transports. */
+  agentUrl?: string;
 }
 
 /** Collects pending Pi results and resumes Cursor with a fresh budget once all results are sent. */
@@ -1607,6 +1593,7 @@ function handleNativeToolResultResume(
     maxMode,
     cursorModelParameters,
     getAccessToken,
+    agentUrl,
   } = ctx;
   const {
     bridge,
@@ -1759,7 +1746,6 @@ function handleNativeToolResultResume(
         convKey,
       });
       if (decision.kind === "rebuild_full_history") {
-        setLastStreamEvent("rebuild_full_history");
         logFullHistoryRebuild("native.rebuild_full_history", {
           requestId,
           bridgeKey,
@@ -1804,6 +1790,7 @@ function handleNativeToolResultResume(
           completedTurns: rebuiltCompletedTurns,
           currentTurn: recoveredCurrentTurn,
           clientTranscript: recoveredClientTranscript,
+          agentUrl,
           writer,
           options,
           requestId,
@@ -1885,6 +1872,7 @@ function handleNativeToolResultResume(
         requestTurns,
         currentTurn: recoveredCurrentTurn,
         clientTranscript: recoveredClientTranscript,
+        agentUrl,
         writer,
         options,
         requestId,
@@ -2073,7 +2061,6 @@ function startNativeStreamWithIdleRetries(input: NativeStreamAttemptInput): void
               input.convKey,
             );
           }
-          setLastStreamEvent("checkpoint_continuation");
           debugLog("native.stream.checkpoint_continuation", {
             requestId: input.requestId,
             bridgeKey: input.bridgeKey,
@@ -2133,6 +2120,7 @@ function startNativeStreamWithIdleRetries(input: NativeStreamAttemptInput): void
         latestAccessToken = accessToken;
         const { bridge, heartbeatTimer } = startBridge(accessToken, requestBytes, {
           bridgeKey: input.bridgeKey,
+          agentUrl: input.agentUrl,
         });
         writeNativeStream(
           bridge,
@@ -2166,7 +2154,6 @@ function startNativeStreamWithIdleRetries(input: NativeStreamAttemptInput): void
         .getAccessToken({ forceRefresh: true })
         .then((token) => {
           if (input.writer.closed) return;
-          setLastStreamEvent("idle_retry_token_refreshed");
           launch(token);
         })
         .catch((error) => {

@@ -48,7 +48,10 @@ it("resets A model IDs/images on B discovery 503, logout, and same-account failu
   native.listModels.mockResolvedValueOnce(catalog("A_ONLY")).mockRejectedValueOnce(new Error("503 fixture-secret-B"));
   const f = await fixture(); await vi.waitFor(() => expect(f.ids).toContain("A_ONLY"));
   f.switch("B"); await vi.waitFor(() => expect(native.listModels).toHaveBeenCalledTimes(2));
-  expect(f.ids).toEqual(fallbackInventoryIds); expect(f.inventory.models[0].capabilities.input).toEqual(["text", "image"]);
+  expect(f.ids).toEqual(fallbackInventoryIds);
+  // The unverified "auto" row is fail-closed (shared FALLBACK_AUTO_MODEL):
+  // text-only until a live catalog supplies real capabilities.
+  expect(f.inventory.models[0].capabilities.input).toEqual(["text"]);
   expect(f.resolves).toEqual(["A", "B"]); // no fallback harvesting A after B rejection
   native.listModels.mockResolvedValueOnce(catalog("B_ONLY")); f.push("credential.updated");
   await vi.waitFor(() => expect(f.ids).toContain("B_ONLY"));

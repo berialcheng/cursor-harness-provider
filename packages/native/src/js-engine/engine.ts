@@ -17,6 +17,97 @@ interface StartInput {
   maxMode?: boolean; workspace: string; prompt: unknown[];
   tools?: unknown[]; toolChoice?: string; reasoning?: string;
   stateless?: boolean; agentUrl?: string;
+  /**
+   * Per-effort routes for this model, keyed by the reasoning-effort value the
+   * host sends (`""` default, `low`/`medium`/`high`/... as Cursor names them).
+   * Hosts that own a catalog (OpenCode) pass the matching entry of
+   * buildRawModelLookup's map here, so effort selection, parameterized models
+   * and Max Mode reach the wire instead of degrading to the base model id.
+   */
+  modelRoutes?: Record<string, EngineModelRoute>;
+}
+
+/** One wire route, as cursor-protocol's applyNativeCursorRouting consumes it. */
+export interface EngineModelRoute {
+  modelId: string;
+  parameters?: Array<{ id: string; value: string }>;
+  requiresMaxMode?: boolean;
+  requestedMaxMode?: boolean;
+}
+
+function isEngineRoute(value: unknown): value is EngineModelRoute {
+  return !!value && typeof value === "object" && typeof (value as { modelId?: unknown }).modelId === "string" &&
+    (value as { modelId: string }).modelId.length > 0;
+}
+
+function engineRouteParameters(value: unknown): Array<{ id: string; value: string }> | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) throw new Error("engine model route parameters must be an array");
+  const parameters: Array<{ id: string; value: string }> = [];
+  for (const parameter of value) {
+    if (!parameter || typeof parameter !== "object" ||
+        typeof (parameter as { id?: unknown }).id !== "string" ||
+        typeof (parameter as { value?: unknown }).value !== "string") {
+      throw new Error("engine model route parameters must be {id, value} strings");
+    }
+    parameters.push({ id: (parameter as { id: string }).id, value: (parameter as { value: string }).value });
+  }
+  return parameters.length ? parameters : undefined;
+}
+
+/**
+ * The rawRoutingByModelId entry for a start request: effort-keyed routes under
+ * the request's model id.
+ *
+ * The historical one-line map ("this model routes to itself") was written for
+ * `auto` → `default`, but it gave every model a `""` route, so
+ * applyNativeCursorRouting resolved every effort to the base id and
+ * resolveRequestedModelId never reassembled the effort suffix — OpenCode's
+ * #high/#low variants and every parameterized or Max-Mode selection silently
+ * ran at the server default. Host-resolved routes (Pi compat sends
+ * modelId + modelParameters + maxMode) and host-catalog routes (OpenCode sends
+ * modelRoutes) both take precedence; the self-route stays only as the
+ * minimal fallback, and an explicit host route always wins over a catalog one.
+ */
+export function engineRoutingForModel(
+  input: Pick<StartInput, "modelId" | "modelParameters" | "maxMode" | "modelRoutes">,
+): Map<string, Record<string, EngineModelRoute>> {
+  const resolvedId = resolveModelId(input.modelId);
+  const routes: Record<string, EngineModelRoute> = {};
+  if (input.modelRoutes !== undefined) {
+    if (!input.modelRoutes || typeof input.modelRoutes !== "object" || Array.isArray(input.modelRoutes)) {
+      throw new Error("engine modelRoutes must be an effort-keyed object");
+    }
+    for (const [effort, route] of Object.entries(input.modelRoutes)) {
+      if (!isEngineRoute(route)) throw new Error("engine modelRoutes entries need a non-empty modelId string");
+      const parameters = engineRouteParameters(route.parameters);
+      if (route.requiresMaxMode !== undefined && typeof route.requiresMaxMode !== "boolean") {
+        throw new Error("engine model route requiresMaxMode must be boolean");
+      }
+      if (route.requestedMaxMode !== undefined && typeof route.requestedMaxMode !== "boolean") {
+        throw new Error("engine model route requestedMaxMode must be boolean");
+      }
+      routes[effort] = {
+        modelId: route.modelId,
+        ...(parameters ? { parameters } : {}),
+        ...(route.requiresMaxMode === true ? { requiresMaxMode: true } : {}),
+        ...(route.requestedMaxMode === true ? { requestedMaxMode: true } : {}),
+      };
+    }
+  }
+  // The host already resolved routing (Pi compat: catalog.route() upstream):
+  // modelParameters and maxMode on the payload are authoritative for the
+  // default effort and override any catalog "" entry.
+  const parameters = engineRouteParameters(input.modelParameters);
+  if (parameters || input.maxMode === true) {
+    routes[""] = {
+      modelId: resolvedId,
+      ...(parameters ? { parameters } : {}),
+      ...(input.maxMode === true ? { requiresMaxMode: true, requestedMaxMode: true } : {}),
+    };
+  }
+  if (!routes[""]) routes[""] = { modelId: resolvedId };
+  return new Map([[input.modelId, routes]]);
 }
 
 // Convert StartInput.prompt (NativeTranscript) to Pi Context (messages + systemPrompt + tools)
@@ -83,6 +174,41 @@ function toPiContext(input: StartInput): { messages: any[]; systemPrompt: string
 }
 
 function resolveModelId(id: string): string { return id === "auto" ? "default" : id; }
+
+/**
+ * Validate a host-supplied agent endpoint. Mirrors the hosts' own rules
+ * (Pi's endpoint(), the same shape as assertSafeCursorBaseUrl): HTTPS, or
+ * loopback HTTP for development fixtures; no credentials, query or fragment.
+ * Returns undefined when absent so the shared env → Cursor CLI config →
+ * default chain keeps resolving; throws on malformed values — a wrong endpoint
+ * is a first-party contract violation, not a silent fallback case.
+ */
+export function resolveEngineAgentUrl(value: unknown): string | undefined {
+  if (value === undefined || value === "") return undefined;
+  if (typeof value !== "string") throw new Error("engine agentUrl must be a string");
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error(`Invalid Cursor agent URL: ${value}`);
+  }
+  if (url.username || url.password) {
+    throw new Error("Cursor agent URL must not include credentials");
+  }
+  const host = url.hostname.toLowerCase();
+  const loopback =
+    host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
+  if (url.protocol !== "https:" && !(loopback && url.protocol === "http:")) {
+    throw new Error(
+      `Cursor agent URL must use HTTPS; HTTP is allowed only for loopback development endpoints (got ${url.protocol})`,
+    );
+  }
+  if (url.search || url.hash) {
+    throw new Error("Cursor agent URL must not include a query or fragment");
+  }
+  const path = url.pathname.replace(/\/+$/, "");
+  return `${url.origin}${path === "/" ? "" : path}`;
+}
 
 /** Destroy all HTTP/2 bridges (active + idle) so the host process can exit. */
 function destroyAllBridges(): void {
@@ -219,10 +345,9 @@ export class JsEngine implements RustEngine {
     const { messages, systemPrompt, tools } = toPiContext(input);
 
     // Keep model.id as the original id (e.g. "auto") so cursor-protocol's
-    // applyNativeCursorRouting can match it against rawRoutingByModelId. The
-    // routing map sets body.cursor_model_id to the actual Cursor server id
-    // (e.g. "default" for "auto"), so resolveRequestedModelId does not fall
-    // back to concatenating model+effort into invalid ids like "default-none".
+    // applyNativeCursorRouting can match it against rawRoutingByModelId. Host
+    // routes (modelParameters/maxMode/modelRoutes) decide the wire identity —
+    // see engineRoutingForModel.
     const model = {
       id: input.modelId,
       api: "cursor-native",
@@ -230,17 +355,14 @@ export class JsEngine implements RustEngine {
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     } as unknown as Model<Api>;
 
-    // Build a minimal rawRoutingByModelId for this model: route the empty-effort
-    // (default) and any effort level to the resolved Cursor server id. This
-    // covers the common case: model.id "auto" → cursor_model_id "default".
-    const resolvedId = resolveModelId(input.modelId);
-    const rawRoutingByModelId = new Map<string, Record<string, { modelId: string }>>([
-      [input.modelId, { "": { modelId: resolvedId } }],
-    ]);
+    const rawRoutingByModelId = engineRoutingForModel(input);
 
     const streamFn = createCursorNativeStream({
       getAccessToken: async () => accessToken,
       getRawModelRoutingByModelId: () => rawRoutingByModelId,
+      // Honor the endpoint the host bound auth/catalog to instead of dropping
+      // it and falling back to env → CLI config → default.
+      ...(input.agentUrl !== undefined ? { agentUrl: resolveEngineAgentUrl(input.agentUrl) } : {}),
     });
 
     // native-core treats the options bag as CursorNativeStreamOptions, which carries
@@ -262,12 +384,15 @@ export class JsEngine implements RustEngine {
     }, this.nativeVersion);
   }
 
-  async listModels(accessToken: string, _url?: string): Promise<string> {
+  async listModels(accessToken: string, url?: string): Promise<string> {
     // Use cursor-protocol's HTTP/2 model discovery (the agent endpoint is HTTP/2 only,
     // so fetch/HTTP/1.1 fails). discoverCursorCatalog runs both GetUsableModels and
     // AvailableModels over HTTP/2 via callUnaryOverH2, then augmentCursorModels merges
     // the parameterized metadata and normalizes "default" → "auto" with requestedModelId.
-    const catalog = await discoverCursorCatalog(accessToken);
+    // A host-supplied endpoint (Pi passes its bound one) is honored so discovery and
+    // requests stay on the same server.
+    const agentUrl = resolveEngineAgentUrl(url);
+    const catalog = await discoverCursorCatalog(accessToken, agentUrl ? { url: agentUrl } : undefined);
     const models = augmentCursorModels(catalog.rawModels, catalog.parameterizedModels);
     return JSON.stringify(models);
   }

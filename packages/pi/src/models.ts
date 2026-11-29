@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Model, Api, ModelThinkingLevel, ThinkingLevelMap } from "@earendil-works/pi-ai";
 import type { ProviderModelConfig } from "@earendil-works/pi-coding-agent";
+import { FALLBACK_AUTO_MODEL } from "@cursor-harness-provider/native";
 import { AGENT_URL, CURSOR_NATIVE_API, PROVIDER_ID } from "./constants.js";
 import { isRecord } from "./security.js";
 
@@ -98,8 +99,10 @@ export class CursorCatalog {
   constructor() { this.reset(); }
   reset(account?: string): void {
     this.account = account; this.sourceRows = [];
-    const fallback = model({ id: "auto", name: "Cursor Auto (unverified catalog)", reasoning: false, supportsImages: false, contextWindow: 200000, maxTokens: 64000 });
-    const route = { modelId: "auto", supportsImages: false };
+    // The unverified "auto" row comes from the shared fallback definition so it
+    // cannot drift from OpenCode's (both were hand-written before).
+    const fallback = model({ ...FALLBACK_AUTO_MODEL });
+    const route = { modelId: "auto", supportsImages: FALLBACK_AUTO_MODEL.supportsImages };
     this.entries = new Map([["auto", { model: fallback, defaultRoute: route, routes: { off: route }, group: "auto" }]]);
   }
   isFor(account: string): boolean { return this.account === account; }

@@ -4,9 +4,8 @@
 
 import type { CursorModel } from "../stream/model-discovery.js";
 import type { CursorNativeModelRouting } from "../stream/model-routing.js";
-import { estimateModelCost } from "./cost.js";
 import { clampCursorContextWindow } from "./limits.js";
-import { ProviderConstant, type PiThinkingLevel } from "../types/enums.js";
+import type { PiThinkingLevel } from "../types/enums.js";
 
 export type CursorModelRouting = CursorNativeModelRouting;
 
@@ -78,20 +77,6 @@ export interface ProcessedModel extends CursorModel {
   effortMap?: CursorEffortMap;
   rawModelByEffort?: Record<string, string>;
   rawRoutingByEffort?: Record<string, CursorModelRouting>;
-}
-
-export function buildNoReasoningEffortLookup(models: ProcessedModel[]): Map<string, string> {
-  const lookup = new Map<string, string>();
-  for (const model of models) {
-    if (
-      model.supportsEffort &&
-      model.effortMap &&
-      Object.values(model.effortMap).includes("none")
-    ) {
-      lookup.set(model.id, "none");
-    }
-  }
-  return lookup;
 }
 
 /**
@@ -178,37 +163,6 @@ export function buildRawModelLookup(
     if (routing) lookup.set(model.id, { "": routing });
   }
   return lookup;
-}
-
-export function applyRawCursorModelId(
-  payload: Record<string, unknown>,
-  rawRoutingByEffortByModelId: Map<string, Record<string, CursorModelRouting>>,
-): void {
-  if (typeof payload.model !== "string") return;
-  const rawRoutingByEffort = rawRoutingByEffortByModelId.get(payload.model);
-  const effort = typeof payload.reasoning_effort === "string" ? payload.reasoning_effort : "";
-  const routing = rawRoutingByEffort?.[effort];
-  if (!routing) return;
-  payload.cursor_model_id = routing.modelId;
-  if (routing.parameters?.length) payload.cursor_model_parameters = routing.parameters;
-  if (routing.requiresMaxMode) payload.cursor_requires_max_mode = true;
-  if (typeof routing.requestedMaxMode === "boolean")
-    payload.cursor_model_max_mode = routing.requestedMaxMode;
-}
-
-export function applyNoReasoningEffort(
-  payload: Record<string, unknown>,
-  thinkingLevel: string,
-  noReasoningEffortByModelId: Map<string, string>,
-): void {
-  if (thinkingLevel !== "off") {
-    return;
-  }
-  if (payload.reasoning_effort !== undefined || typeof payload.model !== "string") {
-    return;
-  }
-  const noReasoningEffort = noReasoningEffortByModelId.get(payload.model);
-  if (noReasoningEffort) payload.reasoning_effort = noReasoningEffort;
 }
 
 export function supportsReasoningModelId(id: string): boolean {
@@ -334,26 +288,4 @@ export function processModels(raw: CursorModel[]): ProcessedModel[] {
   }
 
   return result.sort((a, b) => a.id.localeCompare(b.id));
-}
-
-export function modelConfig(m: ProcessedModel) {
-  const input = (m.supportsImages === false ? ["text"] : ["text", "image"]) as ("text" | "image")[];
-  return {
-    id: m.id,
-    name: m.name,
-    // Keep api explicit on every model so session restore / models.json merges
-    // cannot strand rows on a different transport id.
-    api: ProviderConstant.NativeApi,
-    // Pi's thinking control must only appear when Cursor exposed selectable
-    // effort variants. A model name alone is not evidence of a controllable level.
-    reasoning: m.supportsEffort,
-    ...(m.supportsEffort &&
-      m.effortMap && {
-        thinkingLevelMap: m.effortMap,
-      }),
-    input,
-    cost: estimateModelCost(m.id),
-    contextWindow: m.contextWindow,
-    maxTokens: m.maxTokens,
-  };
 }

@@ -519,3 +519,20 @@ export const FALLBACK_MODELS: CursorModel[] = augmentCursorModels(
   contextWindow: inferCursorContextWindow(model.id, model.name),
   maxTokens: inferCursorMaxOutputTokens(model.id, model.name),
 }));
+
+/**
+ * The "auto" (Cursor default) placeholder row both hosts register before the
+ * first successful discovery, offline, or after a discovery failure. Hand-written
+ * per-adapter copies had drifted (8192 vs 64000 maxTokens, image-capable vs
+ * text-only), so the unverified row is defined once here and both adapters map
+ * from it. Fail-closed while unverified: no image input and no reasoning until
+ * the live catalog replaces it.
+ */
+export const FALLBACK_AUTO_MODEL = {
+  id: "auto",
+  name: "Cursor Auto (unverified catalog)",
+  reasoning: false,
+  contextWindow: 200_000,
+  maxTokens: 64_000,
+  supportsImages: false,
+} as const;

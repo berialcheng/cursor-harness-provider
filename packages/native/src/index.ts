@@ -11,11 +11,12 @@ export type { CursorNativeStreamConfig } from "./cursor-protocol/stream/types.js
 export { createCursorAuthClient, getTokenExpiry, type CursorCredentials } from "./cursor-protocol/auth/oauth.js";
 export { redactSecrets } from "./cursor-protocol/utils/security.js";
 // Re-export model processing helpers so hosts can dedup effort variants.
-export { processModels, modelConfig as cursorModelConfig, type ProcessedModel } from "./cursor-protocol/models/processing.js";
+export { processModels, buildRawModelLookup, type ProcessedModel } from "./cursor-protocol/models/processing.js";
 export type { CursorModel } from "./cursor-protocol/stream/model-discovery.js";
+export type { CursorNativeModelRouting } from "./cursor-protocol/stream/model-routing.js";
 // Re-export fallback models so hosts can show a full catalog before the first
-// network discovery (which requires auth).
-export { FALLBACK_MODELS } from "./cursor-protocol/models/parameterized.js";
+// network discovery (which requires auth), and the shared unverified "auto" row.
+export { FALLBACK_MODELS, FALLBACK_AUTO_MODEL } from "./cursor-protocol/models/parameterized.js";
 export interface RustStream {
   nextEvent(): Promise<string | null | undefined>;
   cancel(): void;

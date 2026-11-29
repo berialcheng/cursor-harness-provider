@@ -26,7 +26,6 @@ import {
 } from "../client/h2-unary.js";
 import { getBridgeFactory } from "./bridge-session.js";
 import { getCursorAgentUrl } from "./config.js";
-import { writeCachedCatalog } from "./model-cache.js";
 import { inferCursorContextWindow, inferCursorMaxOutputTokens } from "../models/limits.js";
 
 export async function callCursorUnaryRpc(options: {
@@ -152,15 +151,16 @@ let cachedParameterizedModels: {
 /** Model list cache TTL: 5 minutes. Re-fetches on token change or TTL expiry. */
 const MODEL_CACHE_TTL_MS = 5 * 60 * 1000;
 
-function tokenCacheHash(apiKey: string): string {
-  return createHash("sha256").update(apiKey).digest("hex").slice(0, 16);
+/** Cache key covers token *and* endpoint: one token may talk to several servers. */
+function tokenCacheHash(apiKey: string, url?: string): string {
+  return createHash("sha256").update(apiKey).update("\0").update(url ?? "").digest("hex").slice(0, 16);
 }
 
 export async function getCursorModels(
   apiKey: string,
-  options?: { signal?: AbortSignal },
+  options?: { signal?: AbortSignal; url?: string },
 ): Promise<CursorModel[]> {
-  const tokenHash = tokenCacheHash(apiKey);
+  const tokenHash = tokenCacheHash(apiKey, options?.url);
   if (cachedModels?.tokenHash === tokenHash && Date.now() < cachedModels.expiresAt)
     return cachedModels.models;
   try {
@@ -170,7 +170,7 @@ export async function getCursorModels(
       accessToken: apiKey,
       rpcPath: "/agent.v1.AgentService/GetUsableModels",
       requestBody,
-      url: getCursorAgentUrl(),
+      url: options?.url ?? getCursorAgentUrl(),
       signal: options?.signal,
     });
     if (!response.timedOut && response.exitCode === 0 && response.body.length > 0) {
@@ -228,9 +228,9 @@ function decodeConnectUnaryBody(payload: Uint8Array): Uint8Array | null {
 
 export async function getCursorParameterizedModels(
   apiKey: string,
-  options?: { signal?: AbortSignal },
+  options?: { signal?: AbortSignal; url?: string },
 ): Promise<CursorParameterizedModel[]> {
-  const tokenHash = tokenCacheHash(apiKey);
+  const tokenHash = tokenCacheHash(apiKey, options?.url);
   if (
     cachedParameterizedModels?.tokenHash === tokenHash &&
     Date.now() < cachedParameterizedModels.expiresAt
@@ -241,6 +241,7 @@ export async function getCursorParameterizedModels(
       accessToken: apiKey,
       rpcPath: "/aiserver.v1.AiService/AvailableModels",
       requestBody: encodeAvailableModelsRequest(),
+      url: options?.url ?? getCursorAgentUrl(),
       signal: options?.signal,
     });
     if (response.timedOut || response.exitCode !== 0 || response.body.length === 0) return [];
@@ -263,23 +264,21 @@ export interface CursorCatalog {
 }
 
 /**
- * Run both discovery RPCs and persist the result for the next process.
+ * Run both discovery RPCs.
  *
- * This is the only path that writes the cross-process catalog cache, so a
- * partial failure (one RPC empty) still records whatever did come back rather
- * than leaving the next launch on the bundled fallback list.
+ * The cross-process catalog cache was removed with the legacy extension that
+ * read it: Pi persists catalogs through its own models store and OpenCode
+ * refetches at startup, so nothing consumed `readCachedCatalog` and the write
+ * was dead weight.
  */
 export async function discoverCursorCatalog(
   apiKey: string,
-  options?: { signal?: AbortSignal },
+  options?: { signal?: AbortSignal; url?: string },
 ): Promise<CursorCatalog> {
   const [rawModels, parameterizedModels] = await Promise.all([
     getCursorModels(apiKey, options),
     getCursorParameterizedModels(apiKey, options),
   ]);
-  if (rawModels.length > 0 || parameterizedModels.length > 0) {
-    writeCachedCatalog({ tokenHash: tokenCacheHash(apiKey), rawModels, parameterizedModels });
-  }
   return { rawModels, parameterizedModels };
 }
 

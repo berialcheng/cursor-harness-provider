@@ -83,7 +83,6 @@ import {
 } from "./tuning.js";
 import { conversationStates, markBlobMiss, trimBlobStore } from "./session-state.js";
 import type { CursorRunUsage, PendingExec, StreamState } from "./types.js";
-import { setLastStreamEvent } from "../diagnostics/diagnostics.js";
 
 /**
  * Classifies a server message for the stream idle watchdog.
@@ -208,7 +207,6 @@ export function processServerMessage(
       lifecycleLog("exec_server", { execCase: execCase ?? "unknown", handled });
     }
     if (!handled) {
-      setLastStreamEvent(`exec_unanswered:${String(execCase ?? "unknown")}`);
       recordDriftSignal("exec_message", execCase);
       onExecUnanswerable?.(execCase);
     }
@@ -231,11 +229,6 @@ export function processServerMessage(
         action: result.action,
         clientVersion: process.env.PI_CURSOR_CLIENT_VERSION || "default",
       },
-    );
-    setLastStreamEvent(
-      result.handled
-        ? `interaction_query:${result.action}`
-        : `interaction_query_unhandled:${result.queryCase ?? "unknown"}`,
     );
     if (!result.handled) {
       recordDriftSignal("interaction_query", result.queryCase);
@@ -322,7 +315,6 @@ function handleKvMessage(
         storeSize: blobStore.size,
         convKey,
       });
-      setLastStreamEvent("kv_blob_miss");
       if (convKey) markBlobMiss(convKey);
       // Return empty blobData instead of throwing. Throwing aborts the entire
       // stream and can cause repeated failures if cursor server keeps requesting
@@ -743,7 +735,6 @@ function handleExecMessageInner(
     execCase: execCase ?? "unknown",
     unknownFields: describeUnknownFields(execMsg),
   });
-  setLastStreamEvent(`unhandled_exec:${String(execCase ?? "unknown")}`);
   sendExecThrow(
     execMsg,
     `Pi's Cursor provider has no handler for exec case "${execCase ?? "unknown"}" ` +

@@ -463,6 +463,10 @@ export class PiRustRuntime {
             return binding.accessToken;
           },
           getRawModelRoutingByModelId: () => rawRoutingByModelId,
+          // Keep the wire on the endpoint auth/catalog were bound to. Without
+          // this, a ~/.cursor/cli-config.json agentnUrl would silently send the
+          // stream to a different server than this runtime's binding.
+          agentUrl: agentUrl0,
         });
         const piStream = streamFn(model, context, {
           ...options,

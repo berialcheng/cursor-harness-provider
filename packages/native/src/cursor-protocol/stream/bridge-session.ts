@@ -58,8 +58,11 @@ export function removeActiveBridge(bridgeKey: string): void {
 
 export const idleBridges = new Map<
   string,
-  { bridge: BridgeHandle; idleTimer: ReturnType<typeof setTimeout> }
+  { bridge: BridgeHandle; idleTimer: ReturnType<typeof setTimeout>; agentUrl?: string }
 >();
+
+/** Endpoint each live bridge was opened against; reused idle bridges must match. */
+const bridgeAgentUrls = new WeakMap<BridgeHandle, string>();
 
 function canReuseBridge(bridge: BridgeHandle): boolean {
   return bridge.alive && typeof bridge.openStream === "function";
@@ -93,12 +96,18 @@ export function parkIdleBridge(bridgeKey: string, bridge: BridgeHandle): void {
     destroyIdleBridge(bridgeKey);
   }, ACTIVE_BRIDGE_TTL_MS);
   idleTimer.unref?.();
-  idleBridges.set(bridgeKey, { bridge, idleTimer });
+  idleBridges.set(bridgeKey, { bridge, idleTimer, agentUrl: bridgeAgentUrls.get(bridge) });
 }
 
-function takeIdleBridge(bridgeKey: string): BridgeHandle | undefined {
+function takeIdleBridge(
+  bridgeKey: string,
+  agentUrl: string,
+): BridgeHandle | undefined {
   const idle = idleBridges.get(bridgeKey);
   if (!idle) return undefined;
+  // A parked bridge is only reusable for the endpoint it was opened against;
+  // an explicit override (or a changed env chain) must never ride an old wire.
+  if (idle.agentUrl !== undefined && idle.agentUrl !== agentUrl) return undefined;
   idleBridges.delete(bridgeKey);
   clearTimeout(idle.idleTimer);
   if (!canReuseBridge(idle.bridge)) {
@@ -147,9 +156,14 @@ export function makeHeartbeatBytes(): Uint8Array {
 export function startBridge(
   accessToken: string,
   requestBytes: Uint8Array,
-  options?: { bridgeKey?: string },
+  options?: { bridgeKey?: string; agentUrl?: string },
 ) {
-  const reused = options?.bridgeKey ? takeIdleBridge(options.bridgeKey) : undefined;
+  // Resolve once: an explicit override keeps the wire on the endpoint the
+  // caller bound auth/catalog to; without one the shared
+  // env → Cursor CLI config → default chain resolves it. Idle reuse and
+  // parking both key off this same value.
+  const agentUrl = options?.agentUrl ?? getCursorAgentUrl();
+  const reused = options?.bridgeKey ? takeIdleBridge(options.bridgeKey, agentUrl) : undefined;
   let bridge;
   if (reused) {
     debugLog("bridge.reuse_idle", { bridgeKey: options?.bridgeKey });
@@ -160,7 +174,7 @@ export function startBridge(
     bridge = bridgeFactory({
       accessToken,
       rpcPath: "/agent.v1.AgentService/Run",
-      url: getCursorAgentUrl(),
+      url: agentUrl,
       persistent: true,
       connectTimeoutMs: resolveH2ConnectTimeoutMs(process.env.PI_CURSOR_H2_CONNECT_TIMEOUT_MS),
       idleTimeoutMs: resolveH2IdleTimeoutMs(process.env.PI_CURSOR_H2_IDLE_TIMEOUT_MS),
@@ -172,6 +186,7 @@ export function startBridge(
   // Keep heartbeats referenced so long tool pauses do not look idle to the process.
   // 5s interval matches Cursor CLI liveness; also slides the parked-bridge TTL so
   // multi-round tool chains are not killed by the original park timestamp.
+  bridgeAgentUrls.set(bridge, agentUrl);
   const heartbeatTimer = setInterval(() => {
     bridge.write(makeHeartbeatBytes());
     if (options?.bridgeKey) touchActiveBridge(options.bridgeKey);

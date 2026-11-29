@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { isAbsolute, join } from "node:path";
 import type { LanguageModelV3, LanguageModelV3CallOptions, LanguageModelV3Content, LanguageModelV3GenerateResult, LanguageModelV3StreamPart, LanguageModelV3Usage } from "@ai-sdk/provider";
 import { inlineImage, nativeReasoning, requestHeader, validateOptions } from "./adapter.js";
-import { createRustEngine, type RustEngine, type RustStream } from "@cursor-harness-provider/native";
+import { createRustEngine, type CursorNativeModelRouting, type RustEngine, type RustStream } from "@cursor-harness-provider/native";
 import { withDeadline } from "@cursor-harness-provider/native/lifecycle";
 import { redactSecrets } from "@cursor-harness-provider/native";
 
@@ -18,6 +18,13 @@ export interface NativeModelOptions {
   bindAccessToken?: (options?: { signal?: AbortSignal }) => Promise<AccessTokenProvider>;
   onSession?: (id: string) => void;
   engine?: RustEngine;
+  /**
+   * Effort-keyed wire routes for `modelId`, from the plugin's catalog
+   * (buildRawModelLookup). Without it the engine bridge can only send the
+   * model id itself, which loses #high/#low selections, parameterized models
+   * and Max Mode.
+   */
+  getRoutingFor?: (modelId: string) => Record<string, CursorNativeModelRouting> | undefined;
   /** Sanitized wire-shape metadata only; never raw frames or credentials. */
   onDiagnostic?: (details: Record<string, unknown>) => void;
 }
@@ -126,9 +133,11 @@ export function createNativeModel(config: NativeModelOptions): LanguageModelV3 {
         if (suppliedSession) config.onSession?.(scope);
         abort.signal.throwIfAborted();
         const cache = process.env.OPENCODE_CURSOR_CACHE_DIR;
+        const modelRoutes = config.getRoutingFor?.(config.modelId);
         pending = engine.start(JSON.stringify({ scope, modelId: config.modelId, workspace, prompt,
           tools: options.tools ?? [], toolChoice: options.toolChoice?.type ?? "auto", reasoning: nativeReasoning(options),
-          stateless: !suppliedSession, cacheDir: cache ? join(cache, "rust-sessions-v1") : undefined }), token);
+          stateless: !suppliedSession, cacheDir: cache ? join(cache, "rust-sessions-v1") : undefined,
+          ...(modelRoutes ? { modelRoutes } : {}) }), token);
         // If aborted while the NAPI future resolves, cancel the late native handle too.
         void pending.then(async value => {
           startSettled = true; native = value;
