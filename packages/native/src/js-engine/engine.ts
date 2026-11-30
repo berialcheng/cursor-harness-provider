@@ -111,7 +111,8 @@ export function engineRoutingForModel(
 }
 
 // Convert StartInput.prompt (NativeTranscript) to Pi Context (messages + systemPrompt + tools)
-function toPiContext(input: StartInput): { messages: any[]; systemPrompt: string; tools: any[] } {
+// Exported for P3 consistency probes that document the compat round-trip's information losses.
+export function toPiContext(input: StartInput): { messages: any[]; systemPrompt: string; tools: any[] } {
   const messages: any[] = [];
   let systemPrompt = "";
   // Hosts pass tool declarations in their own shape: OpenCode/LanguageModelV3 uses
