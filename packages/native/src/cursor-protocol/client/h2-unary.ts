@@ -11,10 +11,9 @@
 import http2 from "node:http2";
 import { randomUUID } from "node:crypto";
 
-import { getCursorClientVersion } from "../config/index.js";
+import { DEFAULT_CURSOR_API_URL, getCursorClientVersion } from "../config/index.js";
 import { connectProxiedSocket, resolveCursorProxyUrl } from "./h2-proxy.js";
 
-const CURSOR_API_URL = "https://api2.cursor.sh";
 export const MAX_UNARY_RESPONSE_BYTES = 16 * 1024 * 1024;
 
 export interface UnaryH2Options {
@@ -45,7 +44,7 @@ export function supportsInProcessH2(): boolean {
  * the status for the caller to interpret.
  */
 export function callUnaryOverH2(options: UnaryH2Options): Promise<UnaryH2Result> {
-  const origin = options.url ?? CURSOR_API_URL;
+  const origin = options.url ?? DEFAULT_CURSOR_API_URL;
   const timeoutMs = options.timeoutMs ?? 15_000;
 
   return new Promise<UnaryH2Result>((resolve, reject) => {

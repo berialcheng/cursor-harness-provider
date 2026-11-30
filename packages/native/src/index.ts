@@ -17,6 +17,15 @@ export type { CursorNativeModelRouting } from "./cursor-protocol/stream/model-ro
 // Re-export fallback models so hosts can show a full catalog before the first
 // network discovery (which requires auth), and the shared unverified "auto" row.
 export { FALLBACK_MODELS, FALLBACK_AUTO_MODEL } from "./cursor-protocol/models/parameterized.js";
+// Shared endpoint constants and catalog defaults, so hosts never hardcode their own copies.
+export {
+  DEFAULT_CURSOR_AGENT_URL,
+  DEFAULT_CURSOR_API_URL,
+} from "./cursor-protocol/config/index.js";
+export {
+  DEFAULT_CONTEXT_WINDOW,
+  DEFAULT_MAX_OUTPUT_TOKENS,
+} from "./cursor-protocol/models/limits.js";
 export interface RustStream {
   nextEvent(): Promise<string | null | undefined>;
   cancel(): void;

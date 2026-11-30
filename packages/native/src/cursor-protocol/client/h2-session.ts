@@ -17,7 +17,7 @@
 import http2 from "node:http2";
 import { randomUUID } from "node:crypto";
 
-import { getCursorClientVersion } from "../config/index.js";
+import { DEFAULT_CURSOR_API_URL, getCursorClientVersion } from "../config/index.js";
 import { ConnectFlag } from "../types/enums.js";
 import {
   MAX_BRIDGE_MESSAGE_BYTES,
@@ -27,7 +27,6 @@ import {
 } from "./bridge.js";
 import { connectProxiedSocket, resolveCursorProxyUrl } from "./h2-proxy.js";
 
-const CURSOR_API_URL = "https://api2.cursor.sh";
 const MAX_ERROR_BODY_BYTES = 1024 * 1024;
 /** Grace window given to a stream to finish flushing trailing data after `end()` before the
  *  session is forced closed — mirrors h2-bridge.mjs's shutdown delay. */
@@ -126,7 +125,7 @@ export function createBridgeHandleForSession(
   options: SpawnBridgeOptions,
   debugLog: BridgeDebugLog,
 ): BridgeHandle {
-  const baseUrl = options.url ?? CURSOR_API_URL;
+  const baseUrl = options.url ?? DEFAULT_CURSOR_API_URL;
   const rpcPath = options.rpcPath;
   const unary = options.unary ?? false;
   const persistent = unary ? false : options.persistent === true;
@@ -493,7 +492,7 @@ export function createInProcessBridge(
   options: SpawnBridgeOptions,
   debugLog: BridgeDebugLog,
 ): BridgeHandle {
-  const baseUrl = options.url ?? CURSOR_API_URL;
+  const baseUrl = options.url ?? DEFAULT_CURSOR_API_URL;
   const proxy = resolveCursorProxyUrl();
   if (!proxy) {
     const session = http2.connect(baseUrl) as unknown as H2Session;

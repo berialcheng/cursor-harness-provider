@@ -1,8 +1,13 @@
 import { createHash } from "node:crypto";
 import type { Model, Api, ModelThinkingLevel, ThinkingLevelMap } from "@earendil-works/pi-ai";
 import type { ProviderModelConfig } from "@earendil-works/pi-coding-agent";
-import { FALLBACK_AUTO_MODEL } from "@cursor-harness-provider/native";
+import {
+  DEFAULT_CONTEXT_WINDOW,
+  DEFAULT_MAX_OUTPUT_TOKENS,
+  FALLBACK_AUTO_MODEL,
+} from "@cursor-harness-provider/native";
 import { AGENT_URL, CURSOR_NATIVE_API, PROVIDER_ID } from "./constants.js";
+import { maxModeSuffix, expandMaxModeSuffix } from "./model-naming.js";
 import { isRecord } from "./security.js";
 
 const levels: ModelThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
@@ -42,7 +47,7 @@ function metadata(value: unknown): Metadata | undefined {
     ...(typeof value.supportsImages === "boolean" ? { supportsImages: value.supportsImages } : {}),
     ...(typeof value.supportsMaxMode === "boolean" ? { supportsMaxMode: value.supportsMaxMode } : {}),
     ...(typeof value.supportsNonMaxMode === "boolean" ? { supportsNonMaxMode: value.supportsNonMaxMode } : {}),
-    contextTokenLimit: positive(value.contextTokenLimit, 200000), contextTokenLimitForMaxMode: positive(value.contextTokenLimitForMaxMode, positive(value.contextTokenLimit, 200000)), variants };
+    contextTokenLimit: positive(value.contextTokenLimit, DEFAULT_CONTEXT_WINDOW), contextTokenLimitForMaxMode: positive(value.contextTokenLimitForMaxMode, positive(value.contextTokenLimit, DEFAULT_CONTEXT_WINDOW)), variants };
 }
 function rows(value: unknown): Row[] {
   if (!Array.isArray(value) || value.length > 10000) throw new Error("Rust model discovery returned an invalid catalog");
@@ -50,7 +55,7 @@ function rows(value: unknown): Row[] {
     if (!isRecord(item) || !label(item.id)) return [];
     const parameterized = metadata(item.parameterized);
     return [{ id: item.id, name: label(item.name) ? item.name : item.id, reasoning: item.reasoning === true,
-      contextWindow: positive(item.contextWindow, 200000), maxTokens: positive(item.maxTokens, 64000),
+      contextWindow: positive(item.contextWindow, DEFAULT_CONTEXT_WINDOW), maxTokens: positive(item.maxTokens, DEFAULT_MAX_OUTPUT_TOKENS),
       // augmentCursorModels (engine.listModels) already merges AvailableModels'
       // supportsImages into the row, so item.supportsImages is reliable.
       // For raw GetUsableModels without augmentation, parameterized is the
@@ -76,20 +81,14 @@ function effortId(value: string): string {
   // encoding: empty, literal "empty", and delimiter-looking values cannot alias.
   return effort(value) ? encodeURIComponent(value) : `opaque-${Buffer.byteLength(value, "utf8")}-${Buffer.from(value, "utf8").toString("hex")}`;
 }
-function parseEffort(id: string): { base: string; level?: ModelThinkingLevel } {
+/** Parse effort suffix from a model id. Exported so runtime's routing-table builder shares exactly one regex (a private copy drifted when `max` was added here). */
+export function parseEffort(id: string): { base: string; level?: ModelThinkingLevel } {
   // Direct IDs remain directly runnable; only observed sibling IDs are linked.
   const match = /^(.*?)-(none|minimal|low|medium|high|xhigh|extra-high|max)(-thinking)?(-fast)?$/.exec(id);
   return match ? { base: match[1]! + (match[3] ?? "") + (match[4] ?? ""), level: effort(match[2]) } : { base: id };
 }
 
-/** Replace -max or -max-mode (Cursor's Max Mode naming) with -mm to disambiguate from effort=max. */
-function maxModeSuffix(id: string): string {
-  if (id.endsWith("-max-mode")) return id.slice(0, -9) + "-mm";
-  if (/-max-mode-/.test(id)) return id.replace(/-max-mode-/g, "-mm-");
-  if (id.endsWith("-max")) return id.slice(0, -4) + "-mm";
-  if (/-max-/.test(id)) return id.replace(/-max-/g, "-mm-");
-  return id;
-}
+/** Replace -max or -max-mode (Cursor's Max Mode naming) with -mm to disambiguate from effort=max. Shared spelling lives in model-naming.ts. */
 
 /** Pure catalog conversion. Rust alone fetches/decodes metadata and runs the wire protocol. */
 export class CursorCatalog {
@@ -249,12 +248,8 @@ export class CursorCatalog {
     // Try direct lookup, then fall back to -mm → -max/-max-mode mapping
     let entry = this.entries.get(id);
     if (!entry && id.includes("-mm")) {
-      const maxId = id.replace(/-mm-/g, "-max-").replace(/-mm$/, "-max");
-      entry = this.entries.get(maxId);
-      if (!entry) {
-        const maxModeId = id.replace(/-mm-/g, "-max-mode-").replace(/-mm$/, "-max-mode");
-        entry = this.entries.get(maxModeId);
-      }
+      entry = this.entries.get(expandMaxModeSuffix(id, "max"));
+      if (!entry) entry = this.entries.get(expandMaxModeSuffix(id, "max-mode"));
     }
     if (!entry) throw new Error("Cursor model is not in this account's Rust-discovered catalog; run /cursor.models");
     // Pi represents thinking:off as reasoning:undefined. Prefer an advertised none sibling.
