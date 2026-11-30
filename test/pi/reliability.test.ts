@@ -70,6 +70,22 @@ describe("Pi reliability regressions", () => {
       modelParameters: parameterizedCatalog[0]!.parameterized!.variants[1]!.parameters });
     second.runtime.shutdown();
   });
+  it("keeps the fuller known catalog when online discovery loses the parameterized half", async () => {
+    const first = setup(); first.engine.listModels.mockResolvedValue(JSON.stringify(parameterizedCatalog));
+    const online = refreshContext(undefined, true); await first.runtime.refreshModels(online.context);
+    expect(online.stored!.models.length).toBeGreaterThanOrEqual(3);
+    // Transient AvailableModels failure: discovery returns raw rows only, no parameterized blocks.
+    first.engine.listModels.mockResolvedValue(JSON.stringify([{ id: "family", name: "family", reasoning: true, contextWindow: 200000, maxTokens: 64000 }]));
+    const degraded = refreshContext(online.stored, true);
+    const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const defs = await first.runtime.refreshModels(degraded.context);
+      // The degraded result must not overwrite the stored catalog or the runtime's list.
+      expect(defs.some(m => m.id === "family" && m.thinkingLevelMap?.high === "high")).toBe(true);
+      expect(degraded.stored!.models.length).toBe(online.stored!.models.length);
+      expect(warned).toHaveBeenCalledWith(expect.stringMatching(/parameterized/));
+    } finally { warned.mockRestore(); first.runtime.shutdown(); }
+  });
   it("does not accept stale generation publications or restore a different account/endpoint", async () => {
     const first = setup(); first.engine.listModels.mockResolvedValue(JSON.stringify(parameterizedCatalog));
     const online = refreshContext(undefined, true); await first.runtime.refreshModels(online.context); first.runtime.shutdown();

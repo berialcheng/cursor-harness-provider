@@ -234,7 +234,17 @@ export class PiRustRuntime {
       if (!token?.trim()) return this.bootstrap.definitions();
       const account = accountPartition(token.trim()), restored = new CursorCatalog(), key = this.catalogKey(account, url);
       restored.ensureAccount(account);
-      const catalog = restored.restore(context.stored, account, url) ? restored : this.catalogs.get(key) ?? restored;
+      const restoredOk = restored.restore(context.stored, account, url);
+      const catalog = restoredOk ? restored : this.catalogs.get(key);
+      if (!catalog) {
+        // Nothing better is known. Update the live session with the bootstrap list
+        // but do NOT persist it: a failed offline restore must not overwrite the
+        // last good stored catalog with an "auto"-only degradation.
+        await context.publish({ update: () => { if (!this.closed && !context.signal.aborted) this.installCatalog(this.bootstrap, account, url); } });
+        context.signal.throwIfAborted();
+        if (this.closed) throw new Error("Cursor session is shut down");
+        return this.bootstrap.definitions(url);
+      }
       // Persist the restored catalog's definitions (with correct thinkingLevelMap
       // from dedupDefinitions) so Pi's TUI shows all available thinking levels.
       const published = await context.publish({ persist: { models: catalog.persistedModels(url), checkedAt: Date.now() },
@@ -249,7 +259,24 @@ export class PiRustRuntime {
       const bound = await this.auth.bind(token, env, controller.signal); secret = bound.accessToken;
       const raw = await abortable(this.getEngine().listModels(secret, url), controller.signal);
       controller.signal.throwIfAborted();
-      const catalog = new CursorCatalog(); catalog.apply(raw, bound.account);
+      const fresh = new CursorCatalog(); fresh.apply(raw, bound.account);
+      let catalog = fresh;
+      // Online discovery that lost the parameterized half (AvailableModels empty
+      // after a transient failure — or a stale in-process build routing it at the
+      // wrong endpoint) must not overwrite a fuller known catalog: that silently
+      // drops every parameterized family (glm-5p3, Max/context variants) from the
+      // model list until the next successful refresh. Keep the fuller catalog.
+      const hasParameterizedRows = (JSON.parse(raw) as Array<{ parameterized?: unknown }>).some(row => row.parameterized);
+      if (!hasParameterizedRows && fresh.size() > 0) {
+        const previous = this.catalogs.get(this.catalogKey(bound.account, url)) ?? (() => {
+          const candidate = new CursorCatalog();
+          return candidate.restore(context.stored, bound.account, url) ? candidate : undefined;
+        })();
+        if (previous && previous.size() > fresh.size()) {
+          console.warn(`[cursor] model discovery returned no parameterized metadata (${fresh.size()} rows); keeping the fuller known catalog (${previous.size()} rows)`);
+          catalog = previous;
+        }
+      }
       const published = await context.publish({ persist: { models: catalog.persistedModels(url), checkedAt: Date.now() },
         update: () => { if (!this.closed && !controller.signal.aborted) this.installCatalog(catalog, bound.account, url); } });
       controller.signal.throwIfAborted();
