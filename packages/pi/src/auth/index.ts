@@ -1,5 +1,5 @@
 import type { OAuthCredentials, OAuthLoginCallbacks } from "@earendil-works/pi-ai";
-import { withDeadline, type DeadlineOptions } from "@cursor-harness-provider/native/lifecycle";
+import { withDeadline, clampAuthTimeoutMs, type DeadlineOptions } from "@cursor-harness-provider/native/lifecycle";
 import { accountPartition, abortable, abortError } from "../security.js";
 import { createOAuthClient, tokenExpiry, type OAuthClient, type OAuthDependencies } from "./oauth.js";
 import { createSystemResolver, systemCredentialsAllowed, type SystemDependencies, type SystemResolver } from "./system.js";
@@ -21,8 +21,7 @@ export interface AuthDependencies {
 }
 
 function authDeadline(env: NodeJS.ProcessEnv, signal: AbortSignal): DeadlineOptions {
-  const configured = Number(env.PI_CURSOR_AUTH_TIMEOUT_MS?.trim() || 25000);
-  return { signal, timeoutMs: Number.isFinite(configured) ? Math.max(1, Math.min(30000, configured)) : 25000,
+  return { signal, timeoutMs: clampAuthTimeoutMs(env.PI_CURSOR_AUTH_TIMEOUT_MS),
     code: "CURSOR_AUTH_TIMEOUT", message: "Cursor authentication timed out; run /login cursor" };
 }
 

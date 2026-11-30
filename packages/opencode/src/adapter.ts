@@ -1,4 +1,5 @@
 import type { LanguageModelV3CallOptions, LanguageModelV3FilePart, SharedV3Warning } from "@ai-sdk/provider";
+import { CURSOR_CLI_MAX_IMAGE_BYTES } from "@cursor-harness-provider/native";
 
 interface ImageContent { type: "image"; data: string; mimeType: string }
 
@@ -8,7 +9,7 @@ export function inlineImage(part: Pick<LanguageModelV3FilePart, "mediaType" | "d
   if (part.data instanceof Uint8Array) {
     // Encoded bytes are canonical: bound them first, then encode the view without a copy.
     const { buffer, byteOffset, byteLength } = part.data;
-    if (!byteLength || byteLength > 5 * 1024 * 1024) throw new Error("Invalid or oversized inline image (maximum 5 MiB)");
+    if (!byteLength || byteLength > CURSOR_CLI_MAX_IMAGE_BYTES) throw new Error(`Invalid or oversized inline image (maximum ${CURSOR_CLI_MAX_IMAGE_BYTES / 1024 / 1024} MiB)`);
     return { type: "image", data: Buffer.from(buffer, byteOffset, byteLength).toString("base64"), mimeType: part.mediaType };
   } else if (part.data instanceof URL) {
     if (part.data.protocol !== "data:") throw new Error("Cursor Native will not fetch attachment URLs or open file paths; attach inline image bytes");
@@ -16,8 +17,8 @@ export function inlineImage(part: Pick<LanguageModelV3FilePart, "mediaType" | "d
     if (!match || match[1] !== part.mediaType) throw new Error("Invalid image data URL");
     data = match[2]!;
   } else data = part.data;
-  if (!data || !/^[A-Za-z0-9+/]*={0,2}$/.test(data) || Buffer.from(data, "base64").length > 5 * 1024 * 1024) {
-    throw new Error("Invalid or oversized inline image (maximum 5 MiB)");
+  if (!data || !/^[A-Za-z0-9+/]*={0,2}$/.test(data) || Buffer.from(data, "base64").length > CURSOR_CLI_MAX_IMAGE_BYTES) {
+    throw new Error(`Invalid or oversized inline image (maximum ${CURSOR_CLI_MAX_IMAGE_BYTES / 1024 / 1024} MiB)`);
   }
   return { type: "image", data, mimeType: part.mediaType };
 }

@@ -26,14 +26,5 @@ export function safeError(error: unknown, secrets: readonly string[] = []): stri
     .slice(0, 2000);
 }
 
+export { abortable } from "@cursor-harness-provider/native/lifecycle";
 export function abortError(): Error { return new DOMException("Cursor request aborted", "AbortError"); }
-export function abortable<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = () => { signal.removeEventListener("abort", onAbort); reject(abortError()); };
-    signal.addEventListener("abort", onAbort, { once: true });
-    pending.then(value => { signal.removeEventListener("abort", onAbort); resolve(value); }, error => {
-      signal.removeEventListener("abort", onAbort); reject(error);
-    });
-    if (signal.aborted) onAbort();
-  });
-}

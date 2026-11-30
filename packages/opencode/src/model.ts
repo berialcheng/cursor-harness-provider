@@ -3,7 +3,7 @@ import { isAbsolute, join } from "node:path";
 import type { LanguageModelV3, LanguageModelV3CallOptions, LanguageModelV3Content, LanguageModelV3GenerateResult, LanguageModelV3StreamPart, LanguageModelV3Usage } from "@ai-sdk/provider";
 import { inlineImage, nativeReasoning, requestHeader, validateOptions } from "./adapter.js";
 import { createRustEngine, type CursorNativeModelRouting, type RustEngine, type RustStream } from "@cursor-harness-provider/native";
-import { withDeadline } from "@cursor-harness-provider/native/lifecycle";
+import { withDeadline, clampAuthTimeoutMs, abortable } from "@cursor-harness-provider/native/lifecycle";
 import { redactSecrets } from "@cursor-harness-provider/native";
 
 export { nativeVersion, createRustEngine } from "@cursor-harness-provider/native";
@@ -32,15 +32,8 @@ export interface NativeModelOptions {
 // therefore be shared by every model using this engine, not by stream handles.
 const scopeLeases = new WeakMap<RustEngine, Map<string, symbol>>();
 export const unknownUsage = (): LanguageModelV3Usage => ({ inputTokens: { total: undefined, noCache: undefined, cacheRead: undefined, cacheWrite: undefined }, outputTokens: { total: undefined, text: undefined, reasoning: undefined } });
-
-function abortable<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const onAbort = () => { signal.removeEventListener("abort", onAbort); reject(new DOMException("Cursor request aborted", "AbortError")); };
-    signal.addEventListener("abort", onAbort, { once: true });
-    pending.then(v => { signal.removeEventListener("abort", onAbort); resolve(v); }, e => { signal.removeEventListener("abort", onAbort); reject(e); });
-    if (signal.aborted) onAbort();
-  });
-}
+// abortable is imported from native/lifecycle (see import above); the previous
+// private copy had already drifted from pi's version in error text.
 /** Only serialize host-owned JS values. Rust owns transcript/protocol semantics. */
 function hostPrompt(options: LanguageModelV3CallOptions): unknown[] {
   const image = (part: { mediaType: string; data: string | Uint8Array | URL }) => {
@@ -108,9 +101,8 @@ export function createNativeModel(config: NativeModelOptions): LanguageModelV3 {
       };
       options.abortSignal?.addEventListener("abort", relay, { once: true });
       if (options.abortSignal?.aborted) relay();
-      const configuredAuthTimeout = Number(process.env.OPENCODE_CURSOR_AUTH_TIMEOUT_MS?.trim() || 25000);
       const authDeadline = { signal: abort.signal,
-        timeoutMs: Number.isFinite(configuredAuthTimeout) ? Math.max(1, Math.min(30000, configuredAuthTimeout)) : 25000,
+        timeoutMs: clampAuthTimeoutMs(process.env.OPENCODE_CURSOR_AUTH_TIMEOUT_MS),
         code: "CURSOR_AUTH_TIMEOUT", message: "Cursor authentication timed out; reconnect Cursor Native" };
       let getAccessToken: AccessTokenProvider;
       try {

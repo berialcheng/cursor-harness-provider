@@ -26,6 +26,7 @@ export {
   DEFAULT_CONTEXT_WINDOW,
   DEFAULT_MAX_OUTPUT_TOKENS,
 } from "./cursor-protocol/models/limits.js";
+export { CURSOR_CLI_MAX_IMAGE_BYTES } from "./cursor-protocol/stream/images.js";
 export interface RustStream {
   nextEvent(): Promise<string | null | undefined>;
   cancel(): void;

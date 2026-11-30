@@ -1,4 +1,5 @@
 import { collapseSystemMessages, getCurrentSystemPrompt, getCurrentTools, type TranscriptContext } from "@earendil-works/pi-ai";
+import { CURSOR_CLI_MAX_IMAGE_BYTES } from "@cursor-harness-provider/native";
 import { isRecord } from "./security.js";
 import { normalizeMessagesForCursor } from "./context-normalize.js";
 
@@ -23,7 +24,7 @@ export function inlineImage(data: unknown, mediaType: unknown): { data: string; 
     throw new Error(/^[A-Za-z0-9+/]+={0,2}$/.test(data) ? "Invalid or oversized inline image (maximum 5 MiB)" : invalid);
   }
   if (!bytes.length) throw new Error(invalid); // only "==" decodes canonically to nothing
-  if (bytes.length > 5 * 1024 * 1024) throw new Error("Invalid or oversized inline image (maximum 5 MiB)");
+  if (bytes.length > CURSOR_CLI_MAX_IMAGE_BYTES) throw new Error(`Invalid or oversized inline image (maximum ${CURSOR_CLI_MAX_IMAGE_BYTES / 1024 / 1024} MiB)`);
   return { data, mediaType };
 }
 

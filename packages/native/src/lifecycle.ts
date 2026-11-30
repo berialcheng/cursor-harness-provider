@@ -6,6 +6,35 @@ export interface DeadlineOptions {
   message: string;
 }
 
+/**
+ * Reject with the signal's reason when it aborts. Shared by both hosts — the
+ * copies had already drifted in error text. The DOMException matches pi's
+ * AbortError expectations (stopReason "aborted").
+ */
+export function abortable<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => { signal.removeEventListener("abort", onAbort); reject(new DOMException("Cursor request aborted", "AbortError")); };
+    signal.addEventListener("abort", onAbort, { once: true });
+    if (signal.aborted) { onAbort(); return; }
+    pending.then(v => { signal.removeEventListener("abort", onAbort); resolve(v); },
+      e => { signal.removeEventListener("abort", onAbort); reject(e); });
+  });
+}
+
+/**
+ * Clamp a host-supplied auth timeout from its raw env string. Shared by both
+ * hosts (pi and opencode each had an inline copy of the same Math.max/min
+ * chain, with the same defaults and ceiling).
+ */
+export function clampAuthTimeoutMs(
+  configured: string | undefined,
+  defaultMs = 25_000,
+  maxMs = 30_000,
+): number {
+  const parsed = Number(configured?.trim() || defaultMs);
+  return Number.isFinite(parsed) ? Math.max(1, Math.min(maxMs, parsed)) : defaultMs;
+}
+
 export class DeadlineError extends Error {
   readonly code: string;
   constructor(code: string, message: string) {
