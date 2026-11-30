@@ -8,6 +8,12 @@ import { assertSafeCursorBaseUrl } from "../utils/security.js";
 
 export const DEFAULT_CURSOR_AGENT_URL = "https://agentn.us.api5.cursor.sh";
 /**
+ * Home of the aiserver.v1 RPCs (AvailableModels). The agent endpoint never
+ * substitutes for it: routing AvailableModels at agentn returns an empty list
+ * and silently drops every parameterized model family from the catalogs.
+ */
+export const DEFAULT_CURSOR_API_URL = "https://api2.cursor.sh";
+/**
  * The Cursor CLI build this client announces. Cursor gates protocol features on it, so it follows
  * the build `proto/agent.proto` was last synced from; raise both together, after a live check.
  */
@@ -69,4 +75,15 @@ export function getCursorAgentUrl(): string {
   const resolved = readCursorCliAgentUrl() ?? DEFAULT_CURSOR_AGENT_URL;
   cachedCursorAgentUrl = assertSafeCursorBaseUrl(resolved);
   return cachedCursorAgentUrl;
+}
+
+/**
+ * Resolve the aiserver.v1 (api2) base URL. The agent endpoint chain does not
+ * apply here: AvailableModels lives on api2 regardless of where agent.v1 Run
+ * requests go. `PI_CURSOR_API_URL` exists for fixture servers that host both
+ * RPC families on one origin; production leaves it unset.
+ */
+export function getCursorApiUrl(): string {
+  const envUrl = normalizeCursorUrl(process.env.PI_CURSOR_API_URL);
+  return envUrl ?? DEFAULT_CURSOR_API_URL;
 }

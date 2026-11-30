@@ -31,6 +31,8 @@ async function harness(profile: string, url: string, persistent = false, keepRec
   let online = true;
   const credentials = new InMemoryCredentialStore(); await credentials.modify("cursor", async () => ({ type: "api_key", key: "mock-cursor-token" }));
   const environment = { PI_CURSOR_SYSTEM_CREDENTIALS: "0", PI_CURSOR_AGENT_URL: url, PI_CURSOR_CHAT: "1", PI_CURSOR_CACHE_DIR: join(profile, "cache"), PI_CURSOR_CONNECT_TIMEOUT_MS: "2000", PI_CURSOR_STREAM_IDLE_TIMEOUT_MS: "2000", PI_CURSOR_MAX_RETRIES: "0" };
+  // The native discovery layer reads process.env directly; route AvailableModels at the fixture origin too.
+  vi.stubEnv("PI_CURSOR_API_URL", url);
   const gate = (pi: ExtensionAPI) => { pi.on("tool_call", e => { gateCalls.push(e.toolName); if (e.toolName !== "attach_fixture") return { block: true, reason: "Fixture gate denied" }; }); };
   const factory: CreateAgentSessionRuntimeFactory = async ({ sessionManager, sessionStartEvent }) => {
     const modelRuntime = await ModelRuntime.create({ credentials, modelsStore: store, modelsPath: null, refreshOnCreate: false });

@@ -25,7 +25,7 @@ import {
   supportsInProcessH2,
 } from "../client/h2-unary.js";
 import { getBridgeFactory } from "./bridge-session.js";
-import { getCursorAgentUrl } from "./config.js";
+import { getCursorAgentUrl, getCursorApiUrl } from "./config.js";
 import { inferCursorContextWindow, inferCursorMaxOutputTokens } from "../models/limits.js";
 
 export async function callCursorUnaryRpc(options: {
@@ -228,9 +228,9 @@ function decodeConnectUnaryBody(payload: Uint8Array): Uint8Array | null {
 
 export async function getCursorParameterizedModels(
   apiKey: string,
-  options?: { signal?: AbortSignal; url?: string },
+  options?: { signal?: AbortSignal },
 ): Promise<CursorParameterizedModel[]> {
-  const tokenHash = tokenCacheHash(apiKey, options?.url);
+  const tokenHash = tokenCacheHash(apiKey, getCursorApiUrl());
   if (
     cachedParameterizedModels?.tokenHash === tokenHash &&
     Date.now() < cachedParameterizedModels.expiresAt
@@ -241,7 +241,11 @@ export async function getCursorParameterizedModels(
       accessToken: apiKey,
       rpcPath: "/aiserver.v1.AiService/AvailableModels",
       requestBody: encodeAvailableModelsRequest(),
-      url: options?.url ?? getCursorAgentUrl(),
+      // AvailableModels is an aiserver.v1 RPC: its home is api2, independent of
+      // where agent.v1 requests go. Routing it at the agent endpoint returns an
+      // empty list and silently drops every parameterized family (glm-5p3,
+      // Max/context/fast variants). PI_CURSOR_API_URL overrides for fixtures.
+      url: getCursorApiUrl(),
       signal: options?.signal,
     });
     if (response.timedOut || response.exitCode !== 0 || response.body.length === 0) return [];
@@ -275,9 +279,11 @@ export async function discoverCursorCatalog(
   apiKey: string,
   options?: { signal?: AbortSignal; url?: string },
 ): Promise<CursorCatalog> {
+  // `url` only steers GetUsableModels (agent.v1 on the agent endpoint);
+  // parameterized discovery stays on api2.
   const [rawModels, parameterizedModels] = await Promise.all([
     getCursorModels(apiKey, options),
-    getCursorParameterizedModels(apiKey, options),
+    getCursorParameterizedModels(apiKey, options ? { signal: options.signal } : undefined),
   ]);
   return { rawModels, parameterizedModels };
 }

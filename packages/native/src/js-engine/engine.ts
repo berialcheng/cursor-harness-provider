@@ -389,8 +389,8 @@ export class JsEngine implements RustEngine {
     // so fetch/HTTP/1.1 fails). discoverCursorCatalog runs both GetUsableModels and
     // AvailableModels over HTTP/2 via callUnaryOverH2, then augmentCursorModels merges
     // the parameterized metadata and normalizes "default" → "auto" with requestedModelId.
-    // A host-supplied endpoint (Pi passes its bound one) is honored so discovery and
-    // requests stay on the same server.
+    // A host-supplied endpoint (Pi passes its bound one) steers GetUsableModels only;
+    // AvailableModels is an aiserver.v1 RPC that stays on api2.
     const agentUrl = resolveEngineAgentUrl(url);
     const catalog = await discoverCursorCatalog(accessToken, agentUrl ? { url: agentUrl } : undefined);
     const models = augmentCursorModels(catalog.rawModels, catalog.parameterizedModels);

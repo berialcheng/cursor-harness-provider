@@ -12,7 +12,7 @@ const run = promisify(execFile);
 const requested = process.env.CURSOR_NATIVE_PI_BINARY ?? "pi";
 const binary = requested.includes("/") && !isAbsolute(requested) ? resolve(requested) : requested;
 const version = spawnSync(binary, ["--version"], { encoding: "utf8" });
-const available = version.status === 0 && /\b1\.[45]\.0\b/.test(version.stdout);
+const available = version.status === 0 && /\b1\.[4-9]\.\d+\b/.test(version.stdout);
 if (process.env.CURSOR_NATIVE_REQUIRE_PI === "1" && !available) throw new Error("Required actual Pi1.4/1.5 host unavailable");
 // The private development checkout loads TS through Pi's peer mapping; its dev
 // SDK1.4 must not shadow host1.5. Packed runs use the installed TS shim + compiled backend.
@@ -27,7 +27,7 @@ describe.skipIf(!available)("actual isolated Pi CLI1.4/1.5 enriched catalog + re
     const args = ["--mode", "json", "--no-extensions", "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files", "-e", extension,
       "--tools", "read", "--system-prompt", "Local transport fixture. Do not use tools unless explicitly requested."];
     const environment = { ...process.env, HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_CACHE_HOME: join(root, "xdg-cache"), PWD: root, PI_CODING_AGENT_DIR: agent, PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1", PI_TELEMETRY: "0", PI_CURSOR_CHAT: "1",
-      PI_CURSOR_SYSTEM_CREDENTIALS: "0", CURSOR_ACCESS_TOKEN: "mock-cursor-token", PI_CURSOR_AGENT_URL: server.url, PI_CURSOR_CACHE_DIR: join(root, "cache"),
+      PI_CURSOR_SYSTEM_CREDENTIALS: "0", CURSOR_ACCESS_TOKEN: "mock-cursor-token", PI_CURSOR_AGENT_URL: server.url, PI_CURSOR_API_URL: server.url, PI_CURSOR_CACHE_DIR: join(root, "cache"),
       PI_CURSOR_CONNECT_TIMEOUT_MS: "2000", PI_CURSOR_STREAM_IDLE_TIMEOUT_MS: "2000", PI_CURSOR_MAX_RETRIES: "0" };
     const invoke = async (extra: string[], expectAssistant = true) => {
       try {
