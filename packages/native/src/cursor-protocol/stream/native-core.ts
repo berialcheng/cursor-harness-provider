@@ -867,9 +867,11 @@ function writeNativeStream(
         completedTurns,
         currentTurn,
       };
-      debugLog("native.stream.idle_timeout", {
+      // Terminal cancel decision: belongs on the always-on lifecycle log (not only behind
+      // PI_CURSOR_PROVIDER_DEBUG) so postmortems can identify who cancelled a stream.
+      lifecycleLog("stream_idle_timeout", {
         requestId,
-        bridgeKey,
+        bridgeKey: bridgeKeyPrefix(bridgeKey),
         convKey,
         modelId,
         timeoutMs: streamIdleTimeoutMs,
@@ -993,9 +995,11 @@ function writeNativeStream(
       currentTurn,
       emittedExecs.length > 0 ? emittedExecs : preservedMidPauseExecs,
     );
-    debugLog("native.stream.abort", {
+    // Pi-initiated abort (e.g. user pressed Esc): record on the always-on lifecycle log so a
+    // silent stall can be attributed to an abort without needing the verbose debug log.
+    lifecycleLog("stream_abort", {
       requestId,
-      bridgeKey,
+      bridgeKey: bridgeKeyPrefix(bridgeKey),
       convKey,
       hasCheckpoint: !!checkpointRef.current,
     });
@@ -1255,6 +1259,9 @@ function writeNativeStream(
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         debugLog("native.stream.process_error", { requestId, message });
+        // Frame-processing failure also cancels the stream; keep a compact copy on the
+        // always-on lifecycle log (message is redacted by the sanitizer, no frame bytes).
+        lifecycleLog("stream_process_error", { requestId, message });
         if (!cancelled) {
           cancelled = true;
           // Persist blob store so blobs set during this turn survive the error.
