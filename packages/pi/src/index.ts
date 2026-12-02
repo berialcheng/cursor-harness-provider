@@ -113,6 +113,9 @@ export function registerCursorNative(pi: ExtensionAPI, deps: RuntimeDependencies
   pi.registerProvider(PROVIDER_ID, config());
   installCompatDispatcher(deps.compatRegistry);
   let releaseCompat: (() => void) | undefined;
+  // Guards the async session_start handler: only its newest invocation may
+  // register the compat owner, so overlapping starts never double-register.
+  let sessionStartSeq = 0;
 
   // Pi 1.6.0+ built-in tools (notably `codemode`) declare
   // `constrainedSampling: { type: "grammar", ... }` for server-side grammar
@@ -153,6 +156,7 @@ export function registerCursorNative(pi: ExtensionAPI, deps: RuntimeDependencies
   pi.on("context_with_system", downgradeConstrainedSampling);
 
   pi.on("session_start", async (_event, ctx) => {
+    const invocation = ++sessionStartSeq;
     releaseCompat?.(); releaseCompat = undefined;
     if (liveContext || runtime.isClosed) {
       runtime.shutdown(); runtime = createRuntime(); compatId = randomUUID();
@@ -173,7 +177,7 @@ export function registerCursorNative(pi: ExtensionAPI, deps: RuntimeDependencies
         await ctx.modelRegistry.refresh({ providers: [PROVIDER_ID], allowNetwork: false });
       }
     } catch { /* Offline restore is best-effort; /cursor.models can rediscover online. */ }
-    if (liveContext !== ctx || runtime.isClosed) return; // the session was replaced or shut down during the restore
+    if (invocation !== sessionStartSeq || liveContext !== ctx || runtime.isClosed) return; // a newer session_start, replacement or shutdown won during the restore
     const ownedRuntime = runtime;
     releaseCompat = registerCompatOwner({ id: compatId, sessionId: ctx.sessionManager.getSessionId(), runtime: ownedRuntime,
       resolveAuth: async signal => {
