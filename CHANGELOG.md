@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.2
+
+- Prepare a coordinated release (explicit force).
+
 ## 0.4.1
 
 - fix(release): restore public npm registry sources in the lockfile (5ef4833)
