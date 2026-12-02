@@ -112,6 +112,22 @@ describe("Pi reliability regressions", () => {
     await runtime.streamSimple(model("family"), context(), { ...options, reasoning: "high" }).result();
     expect(JSON.parse(engine.start.mock.calls.at(-1)![0]).scope).toBe(before.scope); runtime.shutdown();
   });
+  it("keeps the auto scope stable when discovery lands between two prompts", async () => {
+    // v0.4.2's packed macos-intel host raced catalog installation: the first turn
+    // hashed the bootstrap auto route while the post-reset turn hashed the
+    // discovered one, so the reset scope never reappeared. Bootstrap and
+    // discovered rows must agree on auto's wire identity for the hash to be
+    // independent of discovery timing.
+    const { runtime, engine } = setup();
+    engine.listModels.mockResolvedValue(JSON.stringify([{ id: "default", name: "Auto", reasoning: false }]));
+    const first = await runtime.streamSimple(model("auto"), context(), options).result();
+    expect(first.stopReason).toBe("stop");
+    const before = JSON.parse(engine.start.mock.calls.at(-1)![0]).scope;
+    await runtime.discover(token);
+    const second = await runtime.streamSimple(model("auto"), context(), options).result();
+    expect(second.stopReason).toBe("stop");
+    expect(JSON.parse(engine.start.mock.calls.at(-1)![0]).scope).toBe(before); runtime.shutdown();
+  });
   it("hashes/protects model parameters and Max Mode, and uses the attested route rather than forged model.input", async () => {
     const { runtime, engine } = setup(); engine.listModels.mockResolvedValue(JSON.stringify(parameterizedCatalog)); await runtime.discover(token);
     const run = async (id: string, reasoning?: "high" | "max") => {

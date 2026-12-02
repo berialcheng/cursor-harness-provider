@@ -101,7 +101,11 @@ export class CursorCatalog {
     // The unverified "auto" row comes from the shared fallback definition so it
     // cannot drift from OpenCode's (both were hand-written before).
     const fallback = model({ ...FALLBACK_AUTO_MODEL });
-    const route = { modelId: "auto", supportsImages: FALLBACK_AUTO_MODEL.supportsImages };
+    // The bootstrap row must name the same wire identity every discovered catalog
+    // and transport normalization produce for "auto" ("default"), or the chat-mode
+    // request scope hash would depend on when discovery lands relative to the
+    // first prompt (v0.4.2's packed macos-intel host flipped the scope mid-run).
+    const route = { modelId: "default", supportsImages: FALLBACK_AUTO_MODEL.supportsImages };
     this.entries = new Map([["auto", { model: fallback, defaultRoute: route, routes: { off: route }, group: "auto" }]]);
   }
   isFor(account: string): boolean { return this.account === account; }

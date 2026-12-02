@@ -11,7 +11,9 @@ describe("Rust-enriched model catalog (metadata conversion only)", () => {
     for (const raw of [[{ id: "default" }], [{ id: "text-with-vision-name" }], [{ id: "unattested", supportsImages: true }]]) {
       const catalog = new CursorCatalog(), models = catalog.apply(JSON.stringify(raw), "account-a");
       expect(models.find(m => m.id === "auto")).toMatchObject({ input: ["text"] });
-      expect(catalog.route("auto").modelId).toBe(raw[0]!.id === "default" ? "default" : "auto");
+      // Bootstrap and discovered auto rows agree on the wire identity ("default"),
+      // so the request scope never depends on discovery timing.
+      expect(catalog.route("auto").modelId).toBe("default");
     }
     const catalog = new CursorCatalog();
     catalog.apply(JSON.stringify([{ id: "gpt-codex-max", reasoning: false }]), "a");
