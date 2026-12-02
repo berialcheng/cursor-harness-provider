@@ -12,6 +12,10 @@ import { processModels } from "../../packages/native/src/cursor-protocol/models/
 import { CursorCatalog } from "../../packages/pi/src/models.js";
 import { toPiContext } from "../../packages/native/src/js-engine/engine.js";
 import type { CursorModel } from "@cursor-harness-provider/native";
+import type { ProviderModelConfig } from "@earendil-works/pi-coding-agent";
+
+/** Chat-only view of the SDK's model-config union: every catalog fixture row is a chat model. */
+type ChatModelRow = Extract<ProviderModelConfig, { type?: "chat" }>;
 
 const fixtureRows: CursorModel[] = [
   { id: "family-low", name: "Family low", reasoning: true, contextWindow: 200_000, maxTokens: 64_000 },
@@ -45,7 +49,7 @@ describe("P3-2B: dedup differences between native processModels and pi CursorCat
     expect(nativeFamilyMax).toBeDefined();
     expect(nativeFamilyMax?.supportsEffort).toBe(false);
 
-    const piFamilyRow = piDefs.find(m => m.id === "family");
+    const piFamilyRow = piDefs.find(m => m.id === "family") as ChatModelRow | undefined;
     expect(piFamilyRow?.thinkingLevelMap).toMatchObject({ max: "max" });
     expect(piDefs.find(m => m.id === "family-max")).toBeUndefined();
     // No -mm row either: same base name means max is a thinking level, not a group.
@@ -54,7 +58,7 @@ describe("P3-2B: dedup differences between native processModels and pi CursorCat
 
   it("both agree on low/medium/high levels for the family group", () => {
     const nativeFamily = native.find(m => m.id === "family");
-    const piFamily = piDefs.find(m => m.id === "family");
+    const piFamily = piDefs.find(m => m.id === "family") as ChatModelRow | undefined;
 
     const nativeLevels = Object.entries(nativeFamily?.effortMap ?? {})
       .filter(([k, v]) => v !== null).map(([k]) => k).sort();
@@ -71,7 +75,7 @@ describe("P3-2B: dedup differences between native processModels and pi CursorCat
   it("both agree on representative row's context window and max tokens", () => {
     for (const base of ["family", "other", "plain"]) {
       const n = native.find(m => m.id === base);
-      const p = piDefs.find(m => m.id === base);
+      const p = piDefs.find(m => m.id === base) as ChatModelRow | undefined;
       expect(p?.contextWindow).toBe(n?.contextWindow);
       expect(p?.maxTokens).toBe(n?.maxTokens);
     }
@@ -109,7 +113,7 @@ describe("P3-1 probe: compat round-trip information losses", () => {
     // The direct path preserves this: it reads the Pi message's isError directly.
   });
 
-  it("loses images in tool results (content type with image-data parts)", () => {
+  it("preserves images in tool results (content type with image-data parts)", () => {
     const engineInput = {
       scope: "probe", modelId: "family", workspace: "/tmp",
       prompt: [
@@ -128,10 +132,14 @@ describe("P3-1 probe: compat round-trip information losses", () => {
     const piContext = toPiContext(engineInput as never);
     const toolResult = piContext.messages.find((m: { role: string }) => m.role === "toolResult");
 
-    // toPiContext flattens output.content to just the text parts — the image is gone:
-    expect(toolResult.content.every((p: { type: string }) => p.type === "text")).toBe(true);
-    expect(JSON.stringify(toolResult.content)).not.toContain("image");
-    expect(JSON.stringify(toolResult.content)).not.toContain("aGk=");
+    // toPiContext maps image-data parts to Pi image blocks (text survives alongside).
+    // Previously this flattened content to "[object Object]"; fixed so the engine chat
+    // path can return host tool images to Cursor. The isError and timestamp losses
+    // remain documented below until the P3-1C unification removes the round-trip.
+    expect(toolResult.content).toEqual([
+      { type: "text", text: "Here's the screenshot:" },
+      { type: "image", data: "aGk=", mimeType: "image/png" },
+    ]);
   });
 
   it("synthesizes meaningless timestamps for every round-tripped message", () => {

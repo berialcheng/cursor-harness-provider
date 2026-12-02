@@ -4,8 +4,22 @@
 import type { RustEngine, RustStream } from "../index.js";
 import type { Api, Model, SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { createCursorNativeStream } from "../cursor-protocol/stream/native-core.js";
+import { randomUUID } from "node:crypto";
 import { destroyAllIdleBridges, activeBridges } from "../cursor-protocol/stream/bridge-session.js";
-import { flushConversationJournals } from "../cursor-protocol/stream/run-journal.js";
+import { deleteConversationJournal, flushConversationJournals } from "../cursor-protocol/stream/run-journal.js";
+import { cleanupSessionState, conversationStates, deriveConversationKeyFromSessionId } from "../cursor-protocol/stream/session-state.js";
+import {
+  SCOPE_CACHE_LIMIT_BYTES,
+  defaultScopeCacheDir,
+  deleteScopeRecord,
+  emptyScopeCacheReport,
+  holdScopeRecord,
+  releaseScopeRecord,
+  scanScopeCache,
+  writeScopeRecord,
+  type ScopeRecordSummary,
+} from "../cursor-protocol/stream/scope-journal.js";
+import type { StoredConversation } from "../cursor-protocol/stream/types.js";
 import { discoverCursorCatalog } from "../cursor-protocol/stream/model-discovery.js";
 import { augmentCursorModels } from "../cursor-protocol/models/parameterized.js";
 
@@ -17,6 +31,8 @@ interface StartInput {
   maxMode?: boolean; workspace: string; prompt: unknown[];
   tools?: unknown[]; toolChoice?: string; reasoning?: string;
   stateless?: boolean; agentUrl?: string;
+  /** Directory holding this scope's engine records; the Pi host passes <cache>/pi/rust-sessions-v1. */
+  cacheDir?: string;
   /**
    * Per-effort routes for this model, keyed by the reasoning-effort value the
    * host sends (`""` default, `low`/`medium`/`high`/... as Cursor names them).
@@ -163,11 +179,28 @@ export function toPiContext(input: StartInput): { messages: any[]; systemPrompt:
       for (const p of parts as Array<Record<string, unknown>>) {
         if (p.type !== "tool-result" && p.type !== "toolResult") continue;
         const output = p.output;
-        const text = typeof output === "string" ? output
-          : output && typeof output === "object" && "value" in output ? String(output.value)
-          : "";
+        // Preserve content-part arrays: text stays text and image-data parts become
+        // Pi image blocks instead of collapsing to "[object Object]". The remaining
+        // compat losses (error-text → isError, original timestamps) stay documented by
+        // the P3 probes until P3-1C removes this round-trip entirely.
+        const contentParts = output && typeof output === "object" && !Array.isArray(output) &&
+          (output as { type?: unknown }).type === "content" && Array.isArray((output as { value?: unknown }).value)
+          ? (output as { value: unknown[] }).value : undefined;
+        const content: Array<{ type: "text"; text: string } | { type: "image"; data: string; mimeType: string }> = contentParts
+          ? contentParts.map(part => {
+              const record = part as Record<string, unknown>;
+              if (record && typeof record === "object" && record.type === "image-data" && typeof record.data === "string") {
+                return { type: "image" as const, data: record.data,
+                  mimeType: typeof record.mediaType === "string" ? record.mediaType : "image/png" };
+              }
+              return { type: "text" as const,
+                text: record && typeof record === "object" && "text" in record ? String(record.text) : String(record ?? "") };
+            })
+          : [{ type: "text" as const, text: typeof output === "string" ? output
+              : output && typeof output === "object" && "value" in output ? String((output as { value: unknown }).value)
+              : "" }];
         messages.push({ role: "toolResult", toolCallId: String(p.toolCallId || ""), toolName: String(p.toolName || ""),
-          content: [{ type: "text", text }], isError: p.isError === true, timestamp: Date.now() });
+          content, isError: p.isError === true, timestamp: Date.now() });
       }
     }
   }
@@ -220,6 +253,25 @@ function destroyAllBridges(): void {
   } catch { /* best effort during teardown */ }
 }
 
+/**
+ * Destroy only bridges no tool continuation is waiting on. A bridge parked
+ * mid-tool holds the upstream RPC open precisely so the host's tool result can
+ * resume that exact wire; ending it here forced every chat-mode tool turn into
+ * a full-history rebuild (bridge.died_mid_pause) and broke the parked-RPC
+ * resume contract. Idle-pool entries have no pending work and still die so a
+ * finished one-shot stream cannot hold the host process open.
+ */
+function destroySettledBridges(): void {
+  try {
+    for (const [key, active] of [...activeBridges]) {
+      if (active.pendingExecs.length > 0) continue;
+      try { active.bridge.end(); } catch {}
+      activeBridges.delete(key);
+    }
+    destroyAllIdleBridges();
+  } catch { /* best effort during teardown */ }
+}
+
 // Pi event types (underscore) → RustStream event types (hyphen).
 // cursor-protocol may emit multiple text/thinking blocks per response; each block
 // gets a unique id derived from contentIndex so Pi's PiEventWriter.open() doesn't
@@ -242,7 +294,12 @@ class JsStream implements RustStream {
   private resolve: ((v: string | null | undefined) => void) | null = null;
   private cancelFn: (() => void) | null = null;
 
-  constructor(piStream: any, cancelFn: () => void, private readonly nativeVersion: string) {
+  constructor(
+    piStream: any,
+    cancelFn: () => void,
+    private readonly nativeVersion: string,
+    private readonly onSettled?: () => void,
+  ) {
     this.piStream = piStream;
     this.cancelFn = cancelFn;
     this.startReading();
@@ -317,11 +374,16 @@ class JsStream implements RustStream {
     if (this.done) return;
     this.done = true;
     if (this.resolve) { const r = this.resolve; this.resolve = null; r(null); }
+    // Persist the scope's engine record while the conversation state it sums is
+    // still live; the reset/cache operations surface reads these records.
+    try { this.onSettled?.(); } catch { /* best-effort record flush */ }
     // Clean up HTTP/2 bridges so the host process can exit. cursor-protocol parks
     // the bridge in an idle pool after stream done; parkIdleBridge may run after
     // the done event (on bridge stream close), so use setImmediate to let it
-    // register first, then destroy both active and idle bridges.
-    setImmediate(destroyAllBridges);
+    // register first, then destroy settled bridges. A bridge parked mid-tool
+    // holds the upstream RPC open for the host's tool result; ending it here
+    // forced every chat-mode tool turn into a full-history rebuild.
+    setImmediate(destroySettledBridges);
   }
 
   async nextEvent(): Promise<string | null | undefined> {
@@ -340,6 +402,14 @@ class JsStream implements RustStream {
 }
 
 export class JsEngine implements RustEngine {
+  /** In-flight engine streams per scope; a reset cancels these so late work cannot resurrect a discarded conversation. */
+  private readonly streamsByScope = new Map<string, Set<JsStream>>();
+  /** The record directory each started scope uses (input.cacheDir or the env-derived default). */
+  private readonly scopeCacheDirs = new Map<string, string | undefined>();
+  /** Latest known in-memory state footprint per scope, for resourceStats. */
+  private readonly trackedBytesByScope = new Map<string, number>();
+  private peakTrackedBytes = 0;
+
   constructor(private readonly nativeVersion: string) {}
   async start(request: string, accessToken: string): Promise<RustStream> {
     const input: StartInput = JSON.parse(request);
@@ -380,9 +450,62 @@ export class JsEngine implements RustEngine {
       return?: () => void;
     };
 
-    return new JsStream(piStream, () => {
-      try { piStream.return?.(); } catch {}
-    }, this.nativeVersion);
+    const cacheDir =
+      typeof input.cacheDir === "string" && input.cacheDir.trim()
+        ? input.cacheDir
+        : defaultScopeCacheDir();
+    this.scopeCacheDirs.set(input.scope, cacheDir);
+    holdScopeRecord(this, input.scope);
+
+    let engineStream: JsStream;
+    engineStream = new JsStream(
+      piStream,
+      () => {
+        try { piStream.return?.(); } catch {}
+      },
+      this.nativeVersion,
+      () => {
+        const live = this.streamsByScope.get(input.scope);
+        if (live) {
+          live.delete(engineStream);
+          if (!live.size) this.streamsByScope.delete(input.scope);
+        }
+        this.persistScopeRecord(input.scope);
+      },
+    );
+    let live = this.streamsByScope.get(input.scope);
+    if (!live) {
+      live = new Set();
+      this.streamsByScope.set(input.scope, live);
+    }
+    live.add(engineStream);
+    return engineStream;
+  }
+
+  /** A stream settled (finished or cancelled): persist the scope's engine record from live conversation state. */
+  private persistScopeRecord(scope: string): void {
+    const cacheDir = this.scopeCacheDirs.get(scope);
+    if (!cacheDir) return;
+    const stored = conversationStates.get(deriveConversationKeyFromSessionId(scope));
+    let blobBytes = 0;
+    if (stored) for (const blob of stored.blobStore.values()) blobBytes += blob.byteLength;
+    this.trackedBytesByScope.set(scope, blobBytes);
+    this.peakTrackedBytes = Math.max(this.peakTrackedBytes, this.currentTrackedBytes());
+    const summary: ScopeRecordSummary = {
+      ...(stored?.conversationId !== undefined ? { conversationId: stored.conversationId } : {}),
+      sessionScoped: stored?.sessionScoped ?? true,
+      hasCheckpoint: !!stored?.checkpoint,
+      midPause: !!stored?.midPausePendingToolCalls?.length,
+      blobCount: stored?.blobStore.size ?? 0,
+      blobBytes,
+    };
+    writeScopeRecord(scope, cacheDir, summary);
+  }
+
+  private currentTrackedBytes(): number {
+    let total = 0;
+    for (const bytes of this.trackedBytesByScope.values()) total += bytes;
+    return total;
   }
 
   async listModels(accessToken: string, url?: string): Promise<string> {
@@ -398,14 +521,65 @@ export class JsEngine implements RustEngine {
     return JSON.stringify(models);
   }
 
-  async remove(_scope: string): Promise<void> { destroyAllBridges(); }
+  async remove(scope: string): Promise<void> {
+    // Cancel engine-side streams still in flight for this scope: the host
+    // fenced the scope, and late work must not resurrect the discarded
+    // conversation or re-commit its state after the discard below.
+    for (const stream of [...(this.streamsByScope.get(scope) ?? [])]) {
+      try { stream.cancel(); } catch { /* best effort during teardown */ }
+    }
+    this.streamsByScope.delete(scope);
+    const cacheDir = this.scopeCacheDirs.get(scope);
+    releaseScopeRecord(this, scope);
+    this.scopeCacheDirs.delete(scope);
+    this.trackedBytesByScope.delete(scope);
+    const convKey = deriveConversationKeyFromSessionId(scope);
+    // End the scope's bridges and drop its in-memory state plus both journals.
+    cleanupSessionState(scope);
+    deleteConversationJournal(convKey);
+    deleteScopeRecord(scope, cacheDir);
+    // Seed a rotated conversation for this scope. A fresh conversation's id is
+    // deterministic per conversation key (cross-process restarts rely on that
+    // to continue a conversation without a persisted journal), so deleting the
+    // state alone would resume the discarded upstream conversation. A reset
+    // must break that line: the next request under this scope names a new
+    // upstream conversation and rebuilds history from the host transcript.
+    const rotated: StoredConversation = {
+      conversationId: randomUUID(),
+      checkpoint: null,
+      sessionScoped: true,
+      sessionId: scope,
+      blobStore: new Map(),
+      lastAccessMs: Date.now(),
+    };
+    conversationStates.set(convKey, rotated);
+  }
   shutdown(): void {
+    // Cancel remaining streams first: each cancel flushes the scope's engine
+    // record before the bridge pool and journals go down.
+    for (const streams of [...this.streamsByScope.values()]) {
+      for (const stream of [...streams]) {
+        try { stream.cancel(); } catch { /* best effort during teardown */ }
+      }
+    }
+    this.streamsByScope.clear();
+    for (const scope of [...this.scopeCacheDirs.keys()]) releaseScopeRecord(this, scope);
+    this.scopeCacheDirs.clear();
+    this.trackedBytesByScope.clear();
     destroyAllBridges();
     // Journal writes are debounced; a graceful engine shutdown must persist the
     // last commit or the next launch falls back to a full-history rebuild.
     flushConversationJournals();
   }
-  resourceStats(): string { return JSON.stringify({ actors: 0, bytes: 0 }); }
-  async maintainCache(_scope: string, _apply?: boolean): Promise<string> { return JSON.stringify({}); }
+  resourceStats(): string {
+    const trackedBytes = this.currentTrackedBytes();
+    this.peakTrackedBytes = Math.max(this.peakTrackedBytes, trackedBytes);
+    return JSON.stringify({ trackedBytes, peakBytes: this.peakTrackedBytes, limitBytes: SCOPE_CACHE_LIMIT_BYTES });
+  }
+  async maintainCache(scope: string, apply?: boolean): Promise<string> {
+    const cacheDir = this.scopeCacheDirs.get(scope) ?? defaultScopeCacheDir();
+    if (!cacheDir) return JSON.stringify(emptyScopeCacheReport());
+    return JSON.stringify(scanScopeCache(cacheDir, { apply: apply === true }));
+  }
   async getUsage(_accessToken: string): Promise<string> { return JSON.stringify({}); }
 }

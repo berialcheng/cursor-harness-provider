@@ -26,7 +26,10 @@ function packageDirectory(entry, name) {
     if (existsSync(file)) {
       const pkg = JSON.parse(readNotice(directory, "package.json"));
       if (pkg.name === name) {
-        if (!/^1[.][45][.]/.test(pkg.version)) throw new Error("Unverified Pi peer SDK: " + name);
+        // Same 1.4-1.9 host range as the real-host suites: 1.4/1.5-era pins skipped
+        // the freshly released 1.7 host (cff048a relaxed those suites; this peer
+        // check missed the same relaxation).
+        if (!/^1[.][4-9][.]/.test(pkg.version)) throw new Error("Unverified Pi peer SDK: " + name);
         return directory;
       }
     }
@@ -76,6 +79,17 @@ export function runPackagePreflight({ projectRoot = defaultRoot, archivesDirecto
     const installed = kind => join(consumer, "node_modules",
       JSON.parse(readNotice(join(projectRoot, "packages", kind), "package.json")).name);
     for (const kind of packageKinds) if (lstatSync(installed(kind)).isSymbolicLink()) throw new Error("Our package was linked instead of installed from its tarball");
+    // Only host-provided SDK peers are linked, before any packed import: the
+    // direct stateless path gave native's bundle a runtime
+    // @earendil-works/pi-ai import, so the standalone load check needs its peer
+    // present first. All three project packages above remain actual extracted
+    // npm tarball installations, never workspace links.
+    const piBinary = executable(process.env.CURSOR_NATIVE_PI_BINARY || "pi");
+    for (const name of ["@earendil-works/pi-ai", "@earendil-works/pi-coding-agent"]) {
+      const destination = join(consumer, "node_modules", name); mkdirSync(dirname(destination), { recursive: true });
+      if (existsSync(destination)) throw new Error("Unexpected installed peer");
+      symlinkSync(hostPeer(piBinary, name), destination, "dir");
+    }
     const nativeName = JSON.parse(readNotice(join(projectRoot, "packages/native"), "package.json")).name;
     const output = execFileSync(process.execPath, ["--input-type=module", "--eval",
       "const n=await import(" + JSON.stringify(nativeName) + ");const e=n.createRustEngine();e.shutdown();console.log(n.nativeVersion());"], {
@@ -86,18 +100,14 @@ export function runPackagePreflight({ projectRoot = defaultRoot, archivesDirecto
     if (output !== version) throw new Error("Packed native module did not load the expected version");
     writeFileSync(join(consumer, "check.ts"), "import { nativeVersion, type RustEngine } from " + JSON.stringify(nativeName) + ";\nconst version: string = nativeVersion();\nconst engine: RustEngine | undefined = undefined;\nvoid version; void engine;\n");
     const emptyTypes = join(temporary, "types"); mkdirSync(emptyTypes);
-    execFileSync(process.execPath, [join(projectRoot, "node_modules/typescript/bin/tsc"), "--noEmit", "--strict", "--target", "ES2023", "--lib", "ES2023",
+    // skipLibCheck: the shipped per-file d.ts surface references bundled
+    // dependencies (@bufbuild/protobuf) and the pi-ai peer's own d.ts chain
+    // (e.g. @google/genai expects DOM lib types); those library internals are
+    // not this check's subject. check.ts and the public surface stay strict.
+    execFileSync(process.execPath, [join(projectRoot, "node_modules/typescript/bin/tsc"), "--noEmit", "--skipLibCheck", "--strict", "--target", "ES2023", "--lib", "ES2023",
       "--module", "NodeNext", "--moduleResolution", "NodeNext", "--typeRoots", emptyTypes, join(consumer, "check.ts")],
       { cwd: consumer, env: npm.env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 
-    // Only host-provided SDK peers are linked. All three project packages above
-    // remain actual extracted npm tarball installations, never workspace links.
-    const piBinary = executable(process.env.CURSOR_NATIVE_PI_BINARY || "pi");
-    for (const name of ["@earendil-works/pi-ai", "@earendil-works/pi-coding-agent"]) {
-      const destination = join(consumer, "node_modules", name); mkdirSync(dirname(destination), { recursive: true });
-      if (existsSync(destination)) throw new Error("Unexpected installed peer");
-      symlinkSync(hostPeer(piBinary, name), destination, "dir");
-    }
     const hostEnv = { ...npm.env,
       PATH: join(projectRoot, "node_modules/.bin") + delimiter + (process.env.PATH || ""),
       OPENCODE_BIN: executable(process.env.OPENCODE_BIN || "opencode"),
