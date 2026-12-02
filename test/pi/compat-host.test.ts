@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 const run = promisify(execFile);
 const binary = process.env.CURSOR_NATIVE_PI_BINARY ?? "pi";
-const available = /\b1\.[45]\.0\b/.test(spawnSync(binary, ["--version"], { encoding: "utf8" }).stdout ?? "");
+const available = /\b1\.[4-9]\.\d+\b/.test(spawnSync(binary, ["--version"], { encoding: "utf8" }).stdout ?? "");
 if (process.env.CURSOR_NATIVE_REQUIRE_PI === "1" && !available) throw new Error("Required actual Pi1.4/1.5 compat host unavailable");
 const extension = fileURLToPath(new URL("../../packages/pi/src/index.ts", import.meta.url));
 
