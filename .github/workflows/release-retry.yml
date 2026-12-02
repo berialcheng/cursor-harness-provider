@@ -1,0 +1,40 @@
+# Bounded infra-only retry for the tagged publisher. GitHub's hosted pool
+# failed to acquire a macOS arm64 runner for publish.yml's build matrix in
+# two of the first three automated release attempts, stalling each release
+# until a person re-ran it. scripts/release-retry.mjs re-runs the NEWEST
+# publish run, at most once, and only when no job failed for a code reason:
+# every non-success job must have been cancelled or hit a startup failure
+# before any step ran, or the run failed with every job green (a GitHub-side
+# error). A full re-run keeps every gate and same-run identity binding inside
+# one fresh attempt. The same AUTOMATED_NPM_RELEASES switch gates this
+# workflow, which holds only the job's own GITHUB_TOKEN and no stored token.
+name: release infra retry
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch: {}
+permissions:
+  contents: read
+  actions: write
+concurrency:
+  group: release-infra-retry
+  cancel-in-progress: false
+  queue: max
+jobs:
+  retry:
+    if: ${{ github.repository == 'berialcheng/cursor-harness-provider' && github.ref == 'refs/heads/main' && vars.AUTOMATED_NPM_RELEASES == 'true' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: "22.22.0"
+          package-manager-cache: false
+      - name: Re-run the newest publish run only when every failure is infra
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AUTOMATED_NPM_RELEASES: ${{ vars.AUTOMATED_NPM_RELEASES || 'false' }}
+        run: node scripts/release-retry.mjs

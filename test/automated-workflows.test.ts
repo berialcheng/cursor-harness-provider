@@ -34,7 +34,7 @@ interface Workflow {
   concurrency?: { group: string; "cancel-in-progress": boolean; queue?: string };
   jobs: Record<string, Job>;
 }
-const names = ["auto-release", "publish", "check", "verify-published"] as const;
+const names = ["auto-release", "publish", "check", "verify-published", "release-retry"] as const;
 const workflows = Object.fromEntries(names.map(name => {
   const document = YAML.parseDocument(readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), "utf8"), { uniqueKeys: true });
   assert.deepEqual(document.errors, [], `${name}.yml must be valid YAML`);
@@ -84,7 +84,8 @@ function checkCondition(result: string, output?: string, cancelled = false) {
 describe("unattended release workflow contracts", () => {
   it.each(names)("parses .github/workflows/%s.yml with explicit least-privilege defaults and pinned actions", name => {
     const workflow = workflows[name];
-    expect(workflow.permissions).toEqual(name === "auto-release" ? {} : { contents: "read" });
+    expect(workflow.permissions).toEqual(
+      name === "auto-release" ? {} : name === "release-retry" ? { contents: "read", actions: "write" } : { contents: "read" });
     expect(Object.keys(workflow.jobs).length).toBeGreaterThan(0);
     for (const job of Object.values(workflow.jobs)) {
       expect(job.steps.length).toBeGreaterThan(0);
@@ -95,12 +96,13 @@ describe("unattended release workflow contracts", () => {
     }
   });
 
-  it("grants OIDC only to the tagged publisher and contents/actions write only to preparation", () => {
+  it("grants OIDC only to the tagged publisher and write scopes only to preparation and the infra retry", () => {
     const writers = names.flatMap(name => Object.entries(workflows[name].jobs).flatMap(([id, job]) =>
       Object.entries(job.permissions ?? workflows[name].permissions)
         .filter(([, permission]) => permission === "write").map(([scope]) => `${name}/${id}/${scope}`)));
     expect(writers.sort()).toEqual([
       "auto-release/prepare/actions", "auto-release/prepare/contents", "publish/publish-npm/id-token",
+      "release-retry/retry/actions",
     ]);
     expect(workflows["auto-release"].jobs.prepare.permissions).toEqual({ contents: "write", actions: "write" });
     expect(publisher.permissions).toEqual({ contents: "read", "id-token": "write" });
@@ -119,10 +121,14 @@ describe("unattended release workflow contracts", () => {
     }
     const credentialSteps = names.flatMap(name => Object.values(workflows[name].jobs).flatMap(job =>
       job.steps.filter(value => JSON.stringify(value).includes("github.token")).map(value => ({ name, value }))));
-    expect(credentialSteps).toHaveLength(1);
-    expect(credentialSteps[0].name).toBe("auto-release");
-    expect(credentialSteps[0].value.env?.GH_TOKEN).toBe("${{ github.token }}");
-    expect(credentialSteps[0].value.run).toContain("node scripts/prepare-release.mjs");
+    expect(credentialSteps).toHaveLength(2);
+    const [preparation, infraRetry] = credentialSteps;
+    expect(preparation.name).toBe("auto-release");
+    expect(preparation.value.env?.GH_TOKEN).toBe("${{ github.token }}");
+    expect(preparation.value.run).toContain("node scripts/prepare-release.mjs");
+    expect(infraRetry.name).toBe("release-retry");
+    expect(infraRetry.value.env?.GH_TOKEN).toBe("${{ github.token }}");
+    expect(infraRetry.value.run).toContain("node scripts/release-retry.mjs");
   });
 
   it("uses documented queue:max without cancellation and separates writers from read-only runs", () => {
