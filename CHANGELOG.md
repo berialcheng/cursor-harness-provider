@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.6
+
+- fix(pi): serialize overlapping session\_start handlers' compat registration (46edd4d)
+
 ## 0.4.5
 
 - fix(pi): restore the persisted catalog before the session accepts prompts (47001a4)
