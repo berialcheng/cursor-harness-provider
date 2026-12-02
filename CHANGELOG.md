@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.1
+
+- fix(release): restore public npm registry sources in the lockfile (5ef4833)
+- fix(native): keep parked tool bridges alive and restore engine operations (4f8fdb1)
+- fix(pi): make every advertised catalog id routable in chat mode (2184373)
+
 ## 0.4.0
 
 - feat(release): coordinate versions and publish directly via OIDC (5f4ee3b)
