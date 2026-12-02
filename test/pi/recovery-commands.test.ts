@@ -70,8 +70,15 @@ afterEach(() => {
 });
 
 describe("Cursor safe recovery commands (public host UI; fixture-only runtime)", () => {
+  it("session start restores the persisted catalog offline before the session accepts prompts", async () => {
+    const h = harness();
+    await Promise.resolve(); // the async session_start handler reaches its refresh call synchronously
+    expect(h.ctx.modelRegistry.refresh).toHaveBeenCalledWith(expect.objectContaining({ providers: ["cursor"], allowNetwork: false }));
+    expect(h.runtime.shutdown).not.toHaveBeenCalled();
+  });
   it("no args/help list exact scopes without auth, UI prompts, pruning, or reset", async () => {
     const h = harness();
+    const sessionStartRefreshes = h.ctx.modelRegistry.refresh.mock.calls.length;
     for (const name of ["cursor.reset", "cursor.cache"]) {
       await h.run(name);
       await h.run(name, "--help");
@@ -84,7 +91,9 @@ describe("Cursor safe recovery commands (public host UI; fixture-only runtime)",
     expect(help).toContain("other expired records, including other conversations in that root");
     expect(h.ctx.ui.confirm).not.toHaveBeenCalled(); expect(h.ctx.ui.select).not.toHaveBeenCalled();
     expect(h.runtime.resetScope).not.toHaveBeenCalled(); expect(h.runtime.maintainCache).not.toHaveBeenCalled();
-    expect(h.ctx.modelRegistry.getProviderAuth).not.toHaveBeenCalled(); expect(h.ctx.modelRegistry.refresh).not.toHaveBeenCalled();
+    expect(h.ctx.modelRegistry.getProviderAuth).not.toHaveBeenCalled();
+    // session_start already restored the persisted catalog offline; the commands themselves must not refresh.
+    expect(h.ctx.modelRegistry.refresh).toHaveBeenCalledTimes(sessionStartRefreshes);
   });
   it.each(["cursor.reset", "cursor.cache"])("%s selection cancellation and declined confirmation never mutate", async name => {
     const h = harness();
@@ -173,12 +182,15 @@ describe("Cursor safe recovery commands (public host UI; fixture-only runtime)",
     const h = harness(true, false);
     await h.run(name, "--scope " + scope);
     h.begin();
+    const sessionStartRefreshes = h.ctx.modelRegistry.refresh.mock.calls.length;
     const other = { ...h.ctx, sessionManager: { getSessionId: vi.fn(() => "session-b") } };
     await h.run(name, "--scope " + scope, other);
     await h.run(name, "--scope " + scope, { ...h.ctx, cwd: "/tmp/other-workspace" });
     expect(h.runtime.resetScope).not.toHaveBeenCalled(); expect(h.runtime.maintainCache).not.toHaveBeenCalled();
     expect(h.runtime.doctor).not.toHaveBeenCalled(); expect(h.runtime.usage).not.toHaveBeenCalled();
-    expect(h.ctx.modelRegistry.getProviderAuth).not.toHaveBeenCalled(); expect(h.ctx.modelRegistry.refresh).not.toHaveBeenCalled();
+    expect(h.ctx.modelRegistry.getProviderAuth).not.toHaveBeenCalled();
+    // session_start already restored the persisted catalog offline; rejected commands must not refresh.
+    expect(h.ctx.modelRegistry.refresh).toHaveBeenCalledTimes(sessionStartRefreshes);
   });
   it.each(["cursor.reset", "cursor.cache"])("%s denies confirmation after same-ID lifecycle replacement", async name => {
     const h = harness(), confirm = pending<boolean>();
@@ -280,9 +292,12 @@ describe("Cursor safe recovery commands (public host UI; fixture-only runtime)",
   });
   it("doctor is credential/live noop, cached models stay local, discovery still uses host refresh", async () => {
     const h = harness();
+    const sessionStartRefreshes = h.ctx.modelRegistry.refresh.mock.calls.length;
     await h.run("cursor.doctor"); await h.run("cursor.models", "--cached");
     expect(h.runtime.doctor).toHaveBeenCalledOnce(); expect(h.ctx.modelRegistry.getProviderAuth).not.toHaveBeenCalled();
-    expect(h.ctx.modelRegistry.refresh).not.toHaveBeenCalled();
+    // session_start already restored the persisted catalog offline; doctor and --cached add no refresh.
+    expect(h.ctx.modelRegistry.refresh).toHaveBeenCalledTimes(sessionStartRefreshes);
+    h.ctx.modelRegistry.refresh.mockClear();
     await h.run("cursor.models");
     expect(h.ctx.modelRegistry.refresh).toHaveBeenCalledExactlyOnceWith({ providers: ["cursor"], allowNetwork: true, force: true, signal: undefined });
     await h.run("cursor.usage");

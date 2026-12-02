@@ -152,7 +152,7 @@ export function registerCursorNative(pi: ExtensionAPI, deps: RuntimeDependencies
   pi.on("context", downgradeConstrainedSampling);
   pi.on("context_with_system", downgradeConstrainedSampling);
 
-  pi.on("session_start", (_event, ctx) => {
+  pi.on("session_start", async (_event, ctx) => {
     releaseCompat?.(); releaseCompat = undefined;
     if (liveContext || runtime.isClosed) {
       runtime.shutdown(); runtime = createRuntime(); compatId = randomUUID();
@@ -160,6 +160,20 @@ export function registerCursorNative(pi: ExtensionAPI, deps: RuntimeDependencies
     }
     runtime.setSession({ sessionId: ctx.sessionManager.getSessionId(), workspace: ctx.cwd });
     liveContext = ctx;
+    // The model-runtime refresh that follows provider registration is
+    // fire-and-forget: on a cold start the first prompt can win that race and
+    // route against the bootstrap catalog (auto only), failing every named
+    // model with "not in this account's Rust-discovered catalog" — observed on
+    // the packed macOS arm64 release runners (v0.4.3/v0.4.4), where the same
+    // job's source-mode suite stayed green. The host awaits session_start
+    // handlers, so restore the persisted catalog here — offline, from Pi's
+    // models store only — before this session accepts any prompt.
+    try {
+      if (!runtime.isClosed) {
+        await ctx.modelRegistry.refresh({ providers: [PROVIDER_ID], allowNetwork: false });
+      }
+    } catch { /* Offline restore is best-effort; /cursor.models can rediscover online. */ }
+    if (liveContext !== ctx || runtime.isClosed) return; // the session was replaced or shut down during the restore
     const ownedRuntime = runtime;
     releaseCompat = registerCompatOwner({ id: compatId, sessionId: ctx.sessionManager.getSessionId(), runtime: ownedRuntime,
       resolveAuth: async signal => {
