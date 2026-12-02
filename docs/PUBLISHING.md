@@ -72,6 +72,8 @@ The lightweight `check.yml` classifier delegates only unambiguous automatic main
 
 The preparation and publication queues use GitHub's `queue: max` with `cancel-in-progress:false` (up to100 pending entries). Read-only release checks use a separate queue so they cannot replace a pending publisher. GitHub ordering is based on when work starts waiting, not necessarily dispatch order; publication also checks latest to prevent rollback. Queue overflow and service/account failures are exceptional failures, not reasons to silently publish unverified code.
 
+`release-retry.yml` closes the last human touch in that exception path: hosted-runner acquisition failures. It polls every ten minutes and re-dispatches the newest tagged publisher — at most twice per tag, only its first attempt, only within six hours, and only when every non-success job was cancelled before any step ran (a failed step stays for people). The re-run REST endpoint answers 404 for the repository's own `GITHUB_TOKEN`, so the retry is a fresh `workflow_dispatch` at the same immutable tag; the source gate re-verifies the tag binding and the publisher reconciles with the registry before any write.
+
 ## Registry writes, reconciliation and verification
 
 Direct publication requires the expected repository and exact `publish.yml` workflow at `refs/tags/vVERSION`, the enabled switch, current source/run/attempt/lock binding, Node22.22.0/npm11.21.0 and OIDC endpoints. Empty/case-varied traditional token/config or Node/TLS injection overrides are rejected. Config files and caches are private, separate and temporary. No raw child output, auth endpoint values or environment dumps are exposed.

@@ -11,7 +11,10 @@
 name: release infra retry
 on:
   schedule:
-    - cron: "*/10 * * * *"
+    # Off the round minutes: GitHub documents dropping delayed scheduled runs
+    # during high-load windows, and the */10 ticks all land in those slots
+    # (observed: one whole hour with zero ticks). Same cadence, quieter slots.
+    - cron: "7,17,27,37,47,57 * * * *"
   workflow_dispatch: {}
 permissions:
   contents: read
