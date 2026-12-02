@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.4
+
+- fix(ci): dispatch a fresh publisher instead of the re-run endpoint (3737399)
+
 ## 0.4.3
 
 - fix(pi): pin the bootstrap auto route to the discovered wire identity (607b1aa)
