@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.3
+
+- fix(pi): pin the bootstrap auto route to the discovered wire identity (607b1aa)
+- ci(release): re-run the tagged publisher automatically on infra-only failures (c1c45f4)
+
 ## 0.4.2
 
 - Prepare a coordinated release (explicit force).
