@@ -75,15 +75,17 @@ describe("engineRoutingForModel", () => {
   });
 
   it("rejects malformed routing instead of silently degrading", () => {
-    expect(() => engineRoutingForModel({ modelId: "m", modelRoutes: { high: {} } })).toThrow(/modelId/);
+    // The malformed shapes below are deliberately ill-typed: these calls
+    // exercise the runtime validation, not the static contract.
+    expect(() => engineRoutingForModel({ modelId: "m", modelRoutes: { high: {} } } as never)).toThrow(/modelId/);
     expect(() =>
-      engineRoutingForModel({ modelId: "m", modelRoutes: { high: { modelId: "x", parameters: "no" } } }),
+      engineRoutingForModel({ modelId: "m", modelRoutes: { high: { modelId: "x", parameters: "no" } } } as never),
     ).toThrow(/parameters/);
     expect(() =>
-      engineRoutingForModel({ modelId: "m", modelParameters: [{ id: "reasoning" }] }),
+      engineRoutingForModel({ modelId: "m", modelParameters: [{ id: "reasoning" }] } as never),
     ).toThrow(/parameters/);
     expect(() =>
-      engineRoutingForModel({ modelId: "m", modelRoutes: { high: { modelId: "x", requiresMaxMode: "yes" } } }),
+      engineRoutingForModel({ modelId: "m", modelRoutes: { high: { modelId: "x", requiresMaxMode: "yes" } } } as never),
     ).toThrow(/requiresMaxMode/);
   });
 

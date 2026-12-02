@@ -19,6 +19,7 @@ const CONV_KEY = "abc123def456abc789";
 function storedConversation(overrides: Partial<StoredConversation> = {}): StoredConversation {
   return {
     conversationId: "11111111-2222-4333-8444-555555555555",
+    checkpoint: null,
     sessionScoped: true,
     blobStore: new Map([
       ["aa", new Uint8Array([1, 2, 3])],

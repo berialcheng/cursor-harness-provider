@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { CursorCatalog } from "../../packages/pi/src/models.js";
-
 import { parameterizedCatalog } from "./catalog-fixture.js";
+import type { ProviderModelConfig } from "@earendil-works/pi-coding-agent";
+
+/** Chat-only view of the SDK's model-config union: every catalog fixture row is a chat model. */
+type ChatModelRow = Extract<ProviderModelConfig, { type?: "chat" }>;
 
 describe("Rust-enriched model catalog (metadata conversion only)", () => {
   it("always keeps auto, maps default to auto, and never advertises images by model-name inference", () => {
@@ -32,7 +35,7 @@ describe("Rust-enriched model catalog (metadata conversion only)", () => {
     expect(ids).not.toContain("family-max"); expect(ids).not.toContain("family-low");
     expect(ids).not.toContain("family-max-mode-high");
     // The merged base row keeps every effort reachable through the thinking level map.
-    expect(definitions.find(m => m.id === "family")!.thinkingLevelMap).toMatchObject({ off: "none", high: "high", max: "max" });
+    expect((definitions.find(m => m.id === "family") as ChatModelRow).thinkingLevelMap).toMatchObject({ off: "none", high: "high", max: "max" });
     expect(catalog.route("family", "high")).toEqual({ modelId: "family", maxMode: false, supportsImages: true, effort: "high",
       modelParameters: [{ id: "reasoning", value: "high" }, { id: "context", value: "200k" }] });
     expect(catalog.route("family", "max")).toMatchObject({ maxMode: false, effort: "max" });
@@ -61,7 +64,7 @@ describe("Rust-enriched model catalog (metadata conversion only)", () => {
     expect(models.map(m => m.id)).toEqual(expect.arrayContaining(["metadata", "auto"]));
     expect(models.some(m => m.id === "metadata-low")).toBe(false);
     expect(models.some(m => m.id.includes("max-mode"))).toBe(false);
-    expect(models.find(m => m.id === "metadata")!.thinkingLevelMap).toMatchObject({ low: "low" });
+    expect((models.find(m => m.id === "metadata") as ChatModelRow).thinkingLevelMap).toMatchObject({ low: "low" });
     expect(catalog.route("metadata")).toMatchObject({ modelId: "metadata", maxMode: false, modelParameters: [{ id: "effort", value: "low" }] });
     expect(() => catalog.apply(JSON.stringify([{ id: "not-runnable", metadataOnly: true }]), "a")).toThrow(/no supported/);
   });

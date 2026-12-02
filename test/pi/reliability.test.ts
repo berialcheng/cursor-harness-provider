@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import type { ModelsPublication, ModelsStoreEntry, RefreshModelsContext } from "@earendil-works/pi-ai";
+import type { Api, Model, ModelsPublication, ModelsStoreEntry, RefreshModelsContext } from "@earendil-works/pi-ai";
+import type { ProviderModelConfig } from "@earendil-works/pi-coding-agent";
+
+/** Chat-only view of the SDK's model-config union: every catalog fixture row is a chat model. */
+type ChatModelRow = Extract<ProviderModelConfig, { type?: "chat" }>;
 import { parameterizedCatalog } from "./catalog-fixture.js";
 import { context, finish, model, setup, textEvents, tick, token } from "./fixtures.js";
 
@@ -58,11 +62,11 @@ describe("Pi reliability regressions", () => {
     const first = setup(); first.engine.listModels.mockResolvedValue(JSON.stringify(parameterizedCatalog));
     const online = refreshContext(undefined, true); await first.runtime.refreshModels(online.context);
     // Effort variants merge into the family row; high stays reachable via the thinking level map.
-    const storedFamily = online.stored!.models.find(m => m.id === "family")!;
+    const storedFamily = online.stored!.models.find(m => m.id === "family") as Model<Api>;
     expect(storedFamily.thinkingLevelMap).toMatchObject({ high: "high" });
     expect(JSON.stringify(online.stored)).not.toContain(token); first.runtime.shutdown();
     const second = setup(), offline = refreshContext(online.stored);
-    const restoredFamily = (await second.runtime.refreshModels(offline.context)).find(m => m.id === "family")!;
+    const restoredFamily = (await second.runtime.refreshModels(offline.context)).find(m => m.id === "family") as ChatModelRow;
     expect(restoredFamily.thinkingLevelMap).toMatchObject({ high: "high" });
     expect(second.createEngine).not.toHaveBeenCalled(); expect(second.system).not.toHaveBeenCalled();
     expect((await second.runtime.streamSimple(model("family"), context(), { ...options, reasoning: "high" }).result()).stopReason).toBe("stop");
@@ -81,7 +85,7 @@ describe("Pi reliability regressions", () => {
     try {
       const defs = await first.runtime.refreshModels(degraded.context);
       // The degraded result must not overwrite the stored catalog or the runtime's list.
-      expect(defs.some(m => m.id === "family" && m.thinkingLevelMap?.high === "high")).toBe(true);
+      expect(defs.some(m => m.id === "family" && m.type !== "image" && m.type !== "classifier" && m.thinkingLevelMap?.high === "high")).toBe(true);
       expect(degraded.stored!.models.length).toBe(online.stored!.models.length);
       expect(warned).toHaveBeenCalledWith(expect.stringMatching(/parameterized/));
     } finally { warned.mockRestore(); first.runtime.shutdown(); }

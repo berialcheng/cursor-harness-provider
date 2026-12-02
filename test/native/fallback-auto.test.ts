@@ -6,6 +6,10 @@ import { describe, expect, it } from "vitest";
 import { FALLBACK_AUTO_MODEL } from "../../packages/native/src/cursor-protocol/models/parameterized.js";
 import { fallbackAutoModel } from "../../packages/opencode/src/plugin.js";
 import { CursorCatalog } from "../../packages/pi/src/models.js";
+import type { ProviderModelConfig } from "@earendil-works/pi-coding-agent";
+
+/** Chat-only view of the SDK's model-config union: every catalog fixture row is a chat model. */
+type ChatModelRow = Extract<ProviderModelConfig, { type?: "chat" }>;
 
 describe("shared auto fallback row", () => {
   it("is fail-closed while unverified", () => {
@@ -31,7 +35,7 @@ describe("shared auto fallback row", () => {
     const catalog = new CursorCatalog();
     const definitions = catalog.definitions();
     expect(definitions).toHaveLength(1);
-    const auto = definitions[0]!;
+    const auto = definitions[0] as ChatModelRow;
     expect(auto.id).toBe(FALLBACK_AUTO_MODEL.id);
     expect(auto.name).toBe(FALLBACK_AUTO_MODEL.name);
     // Fail-closed: text-only until discovery supplies the real capability.
