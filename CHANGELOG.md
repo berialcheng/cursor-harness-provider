@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.5
+
+- fix(pi): restore the persisted catalog before the session accepts prompts (47001a4)
+
 ## 0.4.4
 
 - fix(ci): dispatch a fresh publisher instead of the re-run endpoint (3737399)

@@ -1,6 +1,6 @@
 {
   "name": "@cursor-harness-provider/native",
-  "version": "0.4.4",
+  "version": "0.4.5",
   "private": false,
   "type": "module",
   "license": "MIT",
