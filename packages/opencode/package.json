@@ -1,6 +1,6 @@
 {
   "name": "@cursor-harness-provider/opencode",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": false,
   "type": "module",
   "license": "MIT",
@@ -27,6 +27,6 @@
     "licenses"
   ],
   "dependencies": {
-    "@cursor-harness-provider/native": "0.3.0"
+    "@cursor-harness-provider/native": "0.4.0"
   }
 }
