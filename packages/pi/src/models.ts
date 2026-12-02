@@ -241,6 +241,21 @@ export class CursorCatalog {
       entry.model.thinkingLevelMap = Object.fromEntries(levels.map(level => [level, entry.routes[level] ? level === "off" ? "none" : level : null])) as ThinkingLevelMap;
       entry.model.reasoning = Object.keys(entry.routes).some(level => level !== "off");
     }
+    // Effort variants without a base row publish their deduped base id (see
+    // dedupDefinitions), but route() resolves by entry id: without a base alias
+    // the advertised id is unroutable in chat mode even though the stateless
+    // path's rawRoutingByModelId already maps the same base for :level switching.
+    // Mirror that mapping so both modes resolve every id definitions() advertises.
+    const baseAliases: Array<[string, Entry]> = [];
+    const aliasedBases = new Set<string>();
+    for (const [id, entry] of entries) {
+      const parsed = parseEffort(id);
+      if (parsed.level && !entries.has(parsed.base) && !aliasedBases.has(parsed.base)) {
+        aliasedBases.add(parsed.base);
+        baseAliases.push([parsed.base, { ...entry, model: { ...entry.model, id: parsed.base } }]);
+      }
+    }
+    for (const [id, alias] of baseAliases) entries.set(id, alias);
     this.account = account; this.sourceRows = sourceRows; this.entries = entries;
     return this.definitions();
   }

@@ -77,7 +77,7 @@ describe("actual Pi SDK1.4, native Rust, isolated local H2", () => {
       expect(user.value.userMessage!.selectedContext!.selectedImages[0]!.dataOrBlobId).toEqual({ case: "data", value: Buffer.from(png, "base64") });
       session.setThinkingLevel("max"); await session.prompt("Reasoning max is not Max Mode");
       expect(server.runs[1]!.requestedModel).toMatchObject({ maxMode: false, parameters: [{ id: "reasoning", value: "max" }, { id: "context", value: "200k" }] });
-      const extended = models.getModel("cursor", "family-1m-mm-thinking-fast")!;
+      const extended = models.getModel("cursor", "family-1m-thinking-fast")!;
       expect(extended.contextWindow).toBe(1000000); await session.setModel(extended); session.setThinkingLevel("high");
       await session.prompt("Use only this advertised extended variant");
       expect(server.runs[2]!.requestedModel).toMatchObject({ maxMode: true, parameters: [
@@ -170,9 +170,13 @@ describe("actual Pi SDK1.4, native Rust, isolated local H2", () => {
       expect(server.roots.at(-1)!.join("\n")).toContain("KEEP_BRANCH_SEED");
       expect(server.roots.at(-1)!.join("\n")).not.toContain("DISCARDED_BRANCH_SECRET");
       const beforeCompact = branch.conversationId;
+      const requestsBeforeCompact = h.requests.length;
       const compacted = await session.compact("Summarize the retained fixture branch only.");
       expect(compacted.summary).toContain("PONG fixture");
-      expect(h.requests.at(-1)!.stateless).toBe(true); // The summarizer never shares the chat checkpoint.
+      // SDK 1.7's summarizer forces cacheRetention:"none", so compaction takes the
+      // direct stateless path and never issues a chat-mode engine request: the
+      // summarizer cannot share or retain the discarded chat checkpoint.
+      expect(h.requests).toHaveLength(requestsBeforeCompact);
       await session.prompt("AFTER_REAL_COMPACTION");
       const after = server.runs.at(-1)!;
       expect(session.getLastAssistantText(), JSON.stringify(session.messages)).toBe("PONG fixture");

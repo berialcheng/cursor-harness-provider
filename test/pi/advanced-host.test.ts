@@ -61,7 +61,7 @@ describe.skipIf(!available)("actual isolated Pi CLI1.4/1.5 enriched catalog + re
       expect(server.roots[1]!.join("\n")).toContain("PONG fixture");
       expect(server.runs[1]!.requestedModel).toMatchObject({ maxMode: false, parameters: [{ id: "reasoning", value: "max" }, { id: "context", value: "200k" }] });
       // @file is an explicit Pi CLI attachment; the provider itself never opens a path.
-      await invoke([...sessionArgs, "--model", "cursor/family-1m-max-mode-high-thinking-fast", "--thinking", "high", "@" + image, "Describe the explicitly attached fixture"]);
+      await invoke([...sessionArgs, "--model", "cursor/family-1m-thinking-fast", "--thinking", "high", "@" + image, "Describe the explicitly attached fixture"]);
       const last = server.runs.at(-1)!; expect(last.requestedModel).toMatchObject({ maxMode: true, parameters: [
         { id: "reasoning", value: "high" }, { id: "context", value: "1m" }, { id: "thinking", value: "true" }, { id: "fast", value: "true" },
       ] });
