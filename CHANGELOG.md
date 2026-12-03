@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.7
+
+- fix(release): extend post-upload reconciliation to the registry's propagation envelope (a214332)
+
 ## 0.4.6
 
 - fix(pi): serialize overlapping session\_start handlers' compat registration (46edd4d)
