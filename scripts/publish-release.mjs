@@ -16,8 +16,13 @@ const workflowPath = ".github/workflows/publish.yml";
 const kinds = ["native", "pi", "opencode"];
 const predicateType = "https://slsa.dev/provenance/v1";
 // Bounded read-only reconciliation window after an ambiguous upload: the
-// packument/attestation may attach slowly; this never retries a write.
-const reconciliationDelays = [0, 1000, 3000, 6000, 10000, 15000];
+// registry's read path can trail an accepted write by minutes (observed:
+// native@0.4.6 became publicly visible about a minute after the previous
+// 35s window closed, turning a proven-accepted publish into an uncertain
+// verdict and stalling the release). Reads only — a write is never retried.
+// The total window still fits the publish job's timeout even when all three
+// packages need the full window in one run.
+const reconciliationDelays = [0, 2000, 5000, 10000, 20000, 30000, 45000, 60000];
 export const npmVersion = "11.21.0";
 const stable = value => typeof value === "string" && value.length <= 128 &&
   /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/.test(value) &&

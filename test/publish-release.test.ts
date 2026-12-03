@@ -385,7 +385,7 @@ describe("direct OIDC release publication", () => {
     });
     const result = await publishRelease(f.options, f);
     expect(result.outcome).toBe("published"); expect(f.uploads).toEqual(kinds);
-    expect(result.packages[0].status).toBe("accepted-after-error"); expect(f.wait.mock.calls).toEqual([[1000], [3000]]);
+    expect(result.packages[0].status).toBe("accepted-after-error"); expect(f.wait.mock.calls).toEqual([[2000], [5000]]);
     expect(f.execute.mock.calls.filter(([, args]) => args[1] === "publish")).toHaveLength(3);
     expect(JSON.stringify(result)).not.toMatch(/private-child|private-output|private-env/);
   });
@@ -410,7 +410,7 @@ describe("direct OIDC release publication", () => {
       return f.baseReadJSON(url);
     });
     const error = await failure(f); expect(error.audit.outcome).toBe("uncertain"); expect(f.uploads).toEqual(["native"]);
-    expect(f.wait.mock.calls).toEqual([[1000], [3000], [6000], [10000], [15000]]); expect(f.execute).toHaveBeenCalledTimes(2);
+    expect(f.wait.mock.calls).toEqual([[2000], [5000], [10000], [20000], [30000], [45000], [60000]]); expect(f.execute).toHaveBeenCalledTimes(2);
   });
   it.each([true, false])("stops without retry/following packages when acceptance cannot be proved (nonzero=%s)", async nonzero => {
     const f = fixture(); f.execute.mockImplementation((_binary, args) => {
@@ -422,7 +422,7 @@ describe("direct OIDC release publication", () => {
     expect(error.message).toMatch(/outcome uncertain/); expect(error.audit.outcome).toBe("uncertain");
     expect(error.audit.completion).toBe(false); expect(error.audit.freshPublication).toBe(false);
     expect(error.audit.packages.map((item: any) => item.status)).toEqual(["uncertain", "not-attempted", "not-attempted"]);
-    expect(f.execute).toHaveBeenCalledTimes(2); expect(f.wait).toHaveBeenCalledTimes(5);
+    expect(f.execute).toHaveBeenCalledTimes(2); expect(f.wait).toHaveBeenCalledTimes(7);
     expect(JSON.stringify(error.audit)).not.toContain("private");
   });
   it("stops after an ambiguous upload with conflicting bytes/source, not even the next package", async () => {
@@ -439,7 +439,7 @@ describe("direct OIDC release publication", () => {
       return f.baseReadJSON(url);
     });
     const error = await failure(f); expect(error.audit.outcome).toBe("uncertain"); expect(f.uploads).toEqual(["native"]);
-    expect(f.wait).toHaveBeenCalledTimes(5);
+    expect(f.wait).toHaveBeenCalledTimes(7);
   });
 
   it.each(["0.3.2", "0.3.10", "0.10.0", "1.0.0", "0.4.0-rc.1"])("returns safe superseded without writing if any latest is ahead: %s", async latest => {
